@@ -505,3 +505,94 @@ test "an unmatched fault pointer is reported once" {
   assert_eq(errors.summary_lines(), ["/gone: the shape is wrong"])
   assert_true(errors.for_pointer("/title") is None)
 }
+
+///|
+test "cancelling a replay the server already holds does not unlock the form" {
+  let driver = @transport.BindingDriver::new(session=fresh_session())
+  driver.register(@transport.OpRoute::of_spec(rename_spec()).unwrap())
+  let (form, intent_id) = submitted_rename_form(driver)
+  let fake = @transport.FakeTransport::new()
+  fake.otherwise(@transport.FakeReply::in_flight(retry_after_ms=1000))
+  assert_true(recovery_decision(driver.pump(fake)) is RetrySameKey(..))
+  // The replay is scheduled but not yet due, so it holds no ticket -- while the
+  // server is holding its key and may be applying the write right now.
+  let job = driver.in_flight()[0]
+  assert_true(driver.ticket_of(job) is None)
+  assert_eq(driver.session().intents.get(intent_id).unwrap().attempts, 1)
+
+  let (cancelled, events) = driver.cancel(job)
+  assert_true(cancelled)
+  assert_true(
+    recovery_decision(events) is FrozenForReconcile(intent_id=frozen, ..) &&
+    frozen == intent_id,
+  )
+  // The form stays locked behind the frozen intent: unlocking it would let the
+  // next submit mint a *fresh* key for a write already in progress.
+  assert_true(driver.session().intents.get(intent_id).unwrap().is_pending())
+  assert_true(driver.submit(form).0 is Blocked(_))
+}
+
+///|
+test "a required field bound to a non-scalar blocks the submit" {
+  let contract = rename_contract()
+  let config = rename_config().with_source(
+    pointer="/title",
+    source=ContextValue(Json::object({ "text": "nested" })),
+  )
+  let plans = @view.field_plans(contract~, config~)
+  let title = plans[plans.search_by(plan => plan.pointer == "/title").unwrap()]
+  assert_true(title.required)
+  assert_true(title.bound)
+  assert_false(title.source_usable)
+  // Still not drawn: a text box over a bound object is a worse answer than a
+  // refusal, so the gate -- not the renderer -- is what reports this.
+  assert_false(title.rendered)
+  assert_true(
+    @view.submit_blocks(plans).contains(UnusableFieldSource(pointer="/title")),
+  )
+  // A slot takes responsibility for it and the gate stands down.
+  let slot = config.with_custom_widget(pointer="/title", render=ctx => {
+    @element.div().key(ctx.input_key).ax(role=TextField, label=ctx.label)
+  })
+  assert_false(
+    @view.submit_blocks(@view.field_plans(contract~, config=slot)).contains(
+      UnusableFieldSource(pointer="/title"),
+    ),
+  )
+}
+
+///|
+test "a custom widget is told its field is composing" {
+  let contract = rename_contract()
+  let driver = @transport.BindingDriver::new(session=fresh_session())
+  let form = driver.open_form(
+    contract~,
+    base_revision="1",
+    values=draft_values(),
+  )
+  let seen = Ref(false)
+  let config = rename_config().with_custom_widget(pointer="/title", render=ctx => {
+    seen.val = ctx.composing
+    @element.div().key(ctx.input_key).ax(role=TextField, label=ctx.label)
+  })
+  let plans = @view.field_plans(contract~, config~)
+  let render = (draft : @headless.DraftState) => {
+    @view.render_form(
+      state=@view.FormViewState::new(form_instance_id=form, draft~, plans~),
+      draft~,
+      config~,
+      plans~,
+      errors=@view.FieldErrors::empty(),
+      theme=@base.Theme::dark(),
+      lift=event => event,
+    )
+  }
+  ignore(render(driver.draft(form).unwrap()))
+  assert_false(seen.val)
+
+  // The slot keeps its own editor, so only the state machine knows it is
+  // mid-composition. The context has to read that, or the slot cannot tell.
+  ignore(driver.edit(form, CompositionStart(pointer="/title")))
+  ignore(render(driver.draft(form).unwrap()))
+  assert_true(seen.val)
+}

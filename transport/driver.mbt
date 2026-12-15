@@ -238,10 +238,17 @@ pub fn BindingDriver::cancel(
   let kind = entry.kind
   self.drop_job(job)
   guard kind is Write(intent_id~, ..) else { return (true, []) }
-  guard self.session.intents.get(intent_id) is Some(_) else {
+  guard self.session.intents.get(intent_id) is Some(intent) else {
     return (true, [])
   }
-  let signal : @headless.ResponseSignal = if started {
+  // The question is whether the *intent* ever reached the transport, not
+  // whether this job did. A replay scheduled after an `idempotency.in_flight`
+  // reply carries no ticket yet, and the server is holding its key: unlocking
+  // the form there would let the next submit mint a fresh key for a write
+  // already being applied. `attempts` is the session's own count of answered
+  // attempts, so it catches exactly the case this job's ticket cannot.
+  let reached_transport = started || intent.attempts > 0
+  let signal : @headless.ResponseSignal = if reached_transport {
     ResponseLost
   } else {
     Faulted(

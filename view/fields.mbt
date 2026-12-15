@@ -62,6 +62,12 @@ pub struct FieldPlan {
   custom : Bool
   /// Not the user's to edit: injected context, or the locked baseline.
   bound : Bool
+  /// Whether the source claiming this field can actually supply it. A
+  /// `ContextValue` holding an object or an array cannot: a draft field is a
+  /// scalar, so `seed_values` has nothing to write. Kept apart from `bound`
+  /// because the field is still not the user's to edit -- drawing a text box
+  /// over a bound object would be a worse answer than refusing.
+  source_usable : Bool
   /// A control is drawn for it.
   rendered : Bool
 }
@@ -80,7 +86,12 @@ pub fn[Msg] field_plans(
     let kind = widget_kind_of(schema)
     let custom = config.has_custom_widget(pointer)
     let write_only = contract.is_write_only(pointer)
-    let bound = !(config.source(pointer) is UserInput)
+    let source = config.source(pointer)
+    let bound = !(source is UserInput)
+    let source_usable = match source {
+      ContextValue(value) => is_scalar_json(value)
+      _ => true
+    }
     // A `writeOnly` field has no safe default control: NativeBit has no secure
     // text entry, so the only honest default is to draw nothing and let the
     // gate below decide whether that blocks the submit.
@@ -94,6 +105,7 @@ pub fn[Msg] field_plans(
       write_only,
       custom,
       bound,
+      source_usable,
       rendered,
     })
   }
@@ -113,6 +125,11 @@ pub(all) enum ViewBlock {
   /// A required `writeOnly` pointer with no `custom_widget`. Typing a secret
   /// into a plain, echoing text box is worse than refusing, so this refuses.
   UnsafeRequiredWriteOnly(pointer~ : String)
+  /// A required pointer bound to a source that cannot supply it -- a
+  /// `ContextValue` holding an object or an array. The config says the field is
+  /// taken care of and nothing fills it, so the submit would go out missing a
+  /// required input with no control to blame.
+  UnusableFieldSource(pointer~ : String)
 }
 
 ///|
@@ -124,6 +141,13 @@ pub fn submit_blocks(plans : Array[FieldPlan]) -> Array[ViewBlock] {
     guard plan.required else { continue }
     if plan.write_only && !plan.custom {
       out.push(UnsafeRequiredWriteOnly(pointer=plan.pointer))
+      continue
+    }
+    // Checked ahead of `rendered`: a field whose source cannot supply it is not
+    // drawn either, and naming the config is more useful than reporting a
+    // missing control the host never meant to draw.
+    if !plan.source_usable && !plan.custom {
+      out.push(UnusableFieldSource(pointer=plan.pointer))
       continue
     }
     if !plan.rendered && !plan.bound {
@@ -141,6 +165,8 @@ pub fn ViewBlock::explain(self : ViewBlock) -> String {
       "'\{pointer}' is required but this form has no control for it; bind a source or a custom widget"
     UnsafeRequiredWriteOnly(pointer~) =>
       "'\{pointer}' is a required secret and there is no secure control for it; supply a custom widget"
+    UnusableFieldSource(pointer~) =>
+      "'\{pointer}' is required and its bound value is not a scalar; bind each leaf pointer, or supply a custom widget"
   }
 }
 

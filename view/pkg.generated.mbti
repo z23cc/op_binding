@@ -100,6 +100,7 @@ pub struct FieldPlan {
   write_only : Bool
   custom : Bool
   bound : Bool
+  source_usable : Bool
   rendered : Bool
 }
 
@@ -153,6 +154,7 @@ pub fn[Msg] NativeFieldCtx::error_node(Self[Msg]) -> @element.Element[Msg]?
 pub(all) enum ViewBlock {
   UnknownRequiredField(pointer~ : String)
   UnsafeRequiredWriteOnly(pointer~ : String)
+  UnusableFieldSource(pointer~ : String)
 }
 pub fn ViewBlock::explain(Self) -> String
 
