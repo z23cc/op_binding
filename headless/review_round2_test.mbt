@@ -222,7 +222,7 @@ test "acknowledging a receipt halt unlocks writes and archives the record" {
   ])
   assert_false(session.receipts.is_halted_for(session.identity))
   // Archived, not discarded: the evidence outlives the latch.
-  let archived = session.receipts.archived_halts()
+  let archived = session.receipts.archived_halts_for(session.identity)
   assert_eq(archived.length(), 1)
   assert_true(archived[0].raw_payload() == Json::string("unreadable"))
   let (session, _) = session.resolve(intent.intent_id, Abandon)

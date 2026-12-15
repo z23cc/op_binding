@@ -48,6 +48,9 @@ pub(all) enum NoticeKind {
   /// The conflict cannot be resolved yet: the server sent no usable revision,
   /// so the host must re-read before the user is asked to decide.
   ConflictNeedsRefresh(op_name~ : String, conflict_edit_gen~ : UInt64)
+  /// A reload would have overwritten text an IME composition still owns, so
+  /// the conflict is held until the composition closes.
+  ConflictHeldWhileComposing(pointers~ : Array[String])
   /// The user reconciled an undecodable receipt; writes may flow again and the
   /// record is archived for audit.
   ReceiptHaltAcknowledged(intent_id~ : UInt64)

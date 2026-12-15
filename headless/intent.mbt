@@ -85,8 +85,8 @@ pub struct FrozenIntent {
   outcome_uncertain : Bool
   /// Snapshots taken at freeze time, so a closed form or a swapped catalog
   /// cannot strip the recovery hints off an in-flight write.
-  reconcile_ops : Array[String]
-  conflict_codes : Array[String]
+  priv reconcile_ops : Array[String]
+  priv conflict_codes : Array[String]
   request_seq : UInt64
   status : IntentStatus
   attempts : Int32
@@ -136,6 +136,19 @@ pub fn FrozenIntent::is_conflict_code(
   code : String,
 ) -> Bool {
   self.conflict_codes.contains(code)
+}
+
+///|
+/// The recovery hints frozen with this intent, copied out: the host must not be
+/// able to edit what a reconciliation banner will be told to offer.
+pub fn FrozenIntent::reconcile_ops(self : FrozenIntent) -> Array[String] {
+  copy_array(self.reconcile_ops)
+}
+
+///|
+/// The conflict codes frozen with this intent.
+pub fn FrozenIntent::conflict_codes(self : FrozenIntent) -> Array[String] {
+  copy_array(self.conflict_codes)
 }
 
 ///|
@@ -234,8 +247,8 @@ fn IntentLedger::freeze(
     submitted_edit_gen,
     epoch,
     outcome_uncertain: false,
-    reconcile_ops: contract.reconcile_ops,
-    conflict_codes: contract.conflict_codes,
+    reconcile_ops: copy_array(contract.reconcile_ops),
+    conflict_codes: copy_array(contract.conflict_codes),
     request_seq: self.next_request_seq,
     status: Prepared,
     attempts: 0,
@@ -271,7 +284,7 @@ fn IntentLedger::replace(
 /// refused rather than silently applied, which is what keeps `settle`,
 /// `resolve`, `switch_identity` and `revoke_access` from each inventing their
 /// own rules about where an intent may go.
-pub(all) enum IntentEvent {
+priv enum IntentEvent {
   /// Handed to the wire under `epoch`: the first dispatch, the bounded
   /// `idempotency.in_flight` retry, and the user's explicit replay all use this,
   /// because all three resend the identical frozen payload under the same key.
@@ -301,7 +314,7 @@ pub(all) enum IntentEvent {
 /// refusal or a conflict arriving on a write whose outcome is already unknown
 /// keeps it in `PendingReconcile` instead of unlocking it, so there is no route
 /// from "might have landed" to "safe to resubmit under a new key".
-pub fn FrozenIntent::step(
+fn FrozenIntent::step(
   self : FrozenIntent,
   event : IntentEvent,
 ) -> FrozenIntent? {

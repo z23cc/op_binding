@@ -619,6 +619,12 @@ pub fn BindingSession::halt_on_receipt_decode_failure(
   raw_payload~ : @json.Json,
   errors~ : Array[@schema.FieldError],
 ) -> (BindingSession, Array[Effect]) {
+  // A receipt belongs to the identity whose intent produced it. One that
+  // arrives naming another identity's intent may not latch a halt here: it
+  // would lock this user out over a payload that is not theirs.
+  if self.intents.get(intent_id) is Some(stale) && stale.scope != self.identity {
+    return (self, [Notice(StaleResponseDiscarded(op_name=stale.op_name))])
+  }
   let op_name = match self.intents.get(intent_id) {
     Some(intent) => intent.op_name
     None => ""

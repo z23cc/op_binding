@@ -84,7 +84,7 @@ test "historical receipt decode failure latches the first payload and halts subm
   let halted = session.receipts.halted_for(session.identity).unwrap()
   assert_eq(halted.intent_id, first.intent_id)
   assert_eq(halted.op_name, first.op_name)
-  assert_eq(halted.errors, errors)
+  assert_eq(halted.errors(), errors)
   assert_eq(halted.raw_payload(), raw_payload)
   let (session, form) = open_rename(session)
   ignore(

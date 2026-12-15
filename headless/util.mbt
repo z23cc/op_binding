@@ -21,6 +21,17 @@ fn[V] copy_string_map(src : Map[String, V]) -> Map[String, V] {
 }
 
 ///|
+/// Copy a list of immutable items, so a frozen snapshot of them cannot be
+/// appended to or reordered by whoever receives it.
+fn[T] copy_array(src : Array[T]) -> Array[T] {
+  let out : Array[T] = []
+  for item in src {
+    out.push(item)
+  }
+  out
+}
+
+///|
 fn[K : Eq + Hash, V] copy_map(src : Map[K, V]) -> Map[K, V] {
   let out : Map[K, V] = Map([])
   for k, v in src {
@@ -72,8 +83,8 @@ fn deep_copy_field_draft(value : FieldDraft) -> FieldDraft {
 ///|
 fn copy_row_fields(row : DraftRow) -> Map[String, FieldDraft] {
   let out : Map[String, FieldDraft] = Map([])
-  for name in row.field_names() {
-    out[name] = deep_copy_field_draft(row.field(name).unwrap())
+  for name, value in row.fields {
+    out[name] = deep_copy_field_draft(value)
   }
   out
 }

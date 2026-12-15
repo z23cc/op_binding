@@ -67,7 +67,10 @@ pub fn DraftRow::new(
 
 ///|
 pub fn DraftRow::field(self : DraftRow, name : String) -> FieldDraft? {
-  self.fields.get(name)
+  match self.fields.get(name) {
+    Some(value) => Some(deep_copy_field_draft(value))
+    None => None
+  }
 }
 
 ///|
@@ -546,6 +549,20 @@ pub fn DraftState::apply(
                   StaleConfirmationIgnored(
                     confirmed_edit_gen~,
                     edit_gen=self.edit_gen,
+                  ),
+                ),
+              ],
+            )
+          } else if action is ReloadFromServer && !self.composing.is_empty() {
+            // Adopting the server's text would replace what the IME is still
+            // composing and leave `composing` pointing at characters the host no
+            // longer owns. The conflict keeps standing until the user closes it.
+            (
+              self,
+              [
+                Notice(
+                  ConflictHeldWhileComposing(
+                    pointers=sorted_pointers(self.composing),
                   ),
                 ),
               ],

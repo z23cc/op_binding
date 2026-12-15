@@ -141,16 +141,19 @@ pub fn ResourceCache::admit(
   value~ : @json.Json,
   revision? : String,
 ) -> (ResourceCache, QueryAdmission) {
+  // Both stamps are checked before anything is retired. A ticket this cache did
+  // not issue must leave it exactly as it was: a rebuilt session under the same
+  // identity reuses generations from one, so retiring first would let a dead
+  // session's reply evict the live query holding that generation now.
+  guard ticket.epoch == self.epoch else { return (self, DiscardedStaleEpoch) }
+  guard self.in_flight.get(ticket.query_gen) == Some(ticket.key) else {
+    return (self, DiscardedStaleEpoch)
+  }
+  // From here the ticket is this cache's own, so its in-flight record is retired
+  // whether or not the value is still fresh enough to land.
   let in_flight = copy_map(self.in_flight)
   in_flight.remove(ticket.query_gen)
   let cleared = { ..self, in_flight, }
-  guard ticket.epoch == self.epoch else { (cleared, DiscardedStaleEpoch) }
-  // The ticket must be one this cache issued and has not yet retired, so a
-  // forged or replayed ticket -- or one belonging to a torn-down session --
-  // cannot inject a value.
-  guard self.in_flight.get(ticket.query_gen) == Some(ticket.key) else {
-    return (cleared, DiscardedStaleEpoch)
-  }
   if self.admitted_gen.get(ticket.key) is Some(landed) &&
     landed >= ticket.query_gen {
     return (cleared, DiscardedLate)

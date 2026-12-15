@@ -137,41 +137,28 @@ pub struct FrozenIntent {
   submitted_edit_gen : UInt64
   epoch : UInt64
   outcome_uncertain : Bool
-  reconcile_ops : Array[String]
-  conflict_codes : Array[String]
   request_seq : UInt64
   status : IntentStatus
   attempts : Int32
   // private fields
 }
 pub fn FrozenIntent::canonical_json(Self) -> @json.Json
+pub fn FrozenIntent::conflict_codes(Self) -> Array[String]
 pub fn FrozenIntent::diagnostic(Self) -> @json.Json
 pub fn FrozenIntent::is_conflict_code(Self, String) -> Bool
 pub fn FrozenIntent::is_pending(Self) -> Bool
 pub fn FrozenIntent::is_read(Self) -> Bool
+pub fn FrozenIntent::reconcile_ops(Self) -> Array[String]
 pub fn FrozenIntent::replay_key(Self) -> ReplayKey?
-pub fn FrozenIntent::step(Self, IntentEvent) -> Self?
 
 pub struct HaltedReceipt {
   intent_id : UInt64
   op_name : String
-  errors : Array[@schema.FieldError]
   scope : IntentScope
   // private fields
 }
+pub fn HaltedReceipt::errors(Self) -> Array[@schema.FieldError]
 pub fn HaltedReceipt::raw_payload(Self) -> @json.Json
-
-pub(all) enum IntentEvent {
-  Replay(epoch~ : UInt64)
-  Committed
-  OutcomeUncertain(reason~ : ReconcileReason)
-  ConflictRefusal
-  KeyCollision
-  Refusal(code~ : String)
-  Quiesce(reason~ : ReconcileReason)
-  UserMarkReconciled
-  UserAbandon
-}
 
 pub struct IntentLedger {
   next_intent_id : UInt64
@@ -230,6 +217,7 @@ pub(all) enum NoticeKind {
   ReceiptDecodeHalted(intent_id~ : UInt64)
   StaleReconcileIgnored(intent_id~ : UInt64)
   ConflictNeedsRefresh(op_name~ : String, conflict_edit_gen~ : UInt64)
+  ConflictHeldWhileComposing(pointers~ : Array[String])
   ReceiptHaltAcknowledged(intent_id~ : UInt64)
   ValidationFailed(Array[@schema.FieldError])
   SubmitBlocked(BlockReason)
@@ -242,17 +230,17 @@ pub struct OpContract {
   contract_rev : String
   effect : @spec.Effect
   replay : @spec.ReplayPolicy
-  reconcile_ops : Array[String]
   revision_pointer : String?
-  conflict_codes : Array[String]
   // private fields
 }
+pub fn OpContract::conflict_codes(Self) -> Array[String]
 pub fn OpContract::input_schema(Self) -> @json.Json
 pub fn OpContract::is_conflict_code(Self, String) -> Bool
 pub fn OpContract::is_required(Self, String) -> Bool
 pub fn OpContract::is_write_only(Self, String) -> Bool
 pub fn OpContract::normalize(Self, @json.Json) -> Result[@json.Json, Array[@schema.FieldError]]
 pub fn[I, O, E] OpContract::of_spec(@spec.OpSpec[I, O, E], contract_rev~ : String, revision_pointer? : String, conflict_codes? : Array[String]) -> Self
+pub fn OpContract::reconcile_ops(Self) -> Array[String]
 pub fn OpContract::redact(Self, @json.Json) -> @json.Json
 pub fn OpContract::required_pointers(Self) -> Array[String]
 pub fn OpContract::schema_at(Self, String) -> @json.Json?
@@ -282,7 +270,7 @@ pub struct ReceiptLedger {
   next_received_at_seq : UInt64
   // private fields
 }
-pub fn ReceiptLedger::archived_halts(Self) -> Array[HaltedReceipt]
+pub fn ReceiptLedger::archived_halts_for(Self, IntentScope) -> Array[HaltedReceipt]
 pub fn ReceiptLedger::for_intent(Self, UInt64, scope~ : IntentScope) -> ReceiptRecord?
 pub fn ReceiptLedger::halted_for(Self, IntentScope) -> HaltedReceipt?
 pub fn ReceiptLedger::is_halted_for(Self, IntentScope) -> Bool

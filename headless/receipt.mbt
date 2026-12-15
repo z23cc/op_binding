@@ -35,9 +35,15 @@ pub fn ReceiptRecord::decoded_output(self : ReceiptRecord) -> @json.Json {
 pub struct HaltedReceipt {
   intent_id : UInt64
   op_name : String
-  errors : Array[@schema.FieldError]
   scope : IntentScope
+  priv errors : Array[@schema.FieldError]
   priv raw_payload : @json.Json
+}
+
+///|
+/// Why the payload would not decode, copied out.
+pub fn HaltedReceipt::errors(self : HaltedReceipt) -> Array[@schema.FieldError] {
+  copy_array(self.errors)
 }
 
 ///|
@@ -119,14 +125,18 @@ pub fn ReceiptLedger::halted_for(
 }
 
 ///|
-/// Halts the user has acknowledged. An acknowledged halt stops blocking writes
-/// but its payload is kept for audit, never discarded.
-pub fn ReceiptLedger::archived_halts(
+/// Halts `scope` has acknowledged. An acknowledged halt stops blocking writes
+/// but its payload is kept for audit, never discarded -- and never shown to an
+/// identity other than the one that observed it.
+pub fn ReceiptLedger::archived_halts_for(
   self : ReceiptLedger,
+  scope : IntentScope,
 ) -> Array[HaltedReceipt] {
   let out : Array[HaltedReceipt] = []
   for halt in self.archived {
-    out.push(halt)
+    if halt.scope == scope {
+      out.push(halt)
+    }
   }
   out
 }
@@ -183,8 +193,8 @@ fn ReceiptLedger::halt_on_decode_failure(
   halts.push({
     intent_id,
     op_name,
-    errors,
     scope,
+    errors: copy_array(errors),
     raw_payload: deep_copy_json(raw_payload),
   })
   { ..self, halts, }

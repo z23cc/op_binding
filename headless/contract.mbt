@@ -13,13 +13,12 @@ pub struct OpContract {
   contract_rev : String
   effect : @spec.Effect
   replay : @spec.ReplayPolicy
-  reconcile_ops : Array[String]
+  priv reconcile_ops : Array[String]
   /// Pointer carrying the optimistic-concurrency baseline, e.g.
   /// `"/expected_revision"`. When set and required, a submit with no baseline
   /// is blocked locally instead of reaching the server.
   revision_pointer : String?
-  /// Fault codes this operation uses to report an optimistic-lock conflict.
-  conflict_codes : Array[String]
+  priv conflict_codes : Array[String]
   priv input_schema : @json.Json
   priv required_pointers : Set[String]
   priv write_only_pointers : Set[String]
@@ -46,9 +45,9 @@ pub fn[I, O, E] OpContract::of_spec(
     contract_rev,
     effect: spec.effect,
     replay: spec.replay,
-    reconcile_ops: spec.reconcile_ops,
+    reconcile_ops: copy_array(spec.reconcile_ops),
     revision_pointer,
-    conflict_codes,
+    conflict_codes: copy_array(conflict_codes),
     input_schema,
     required_pointers,
     write_only_pointers,
@@ -65,6 +64,19 @@ pub fn[I, O, E] OpContract::of_spec(
       }
     },
   }
+}
+
+///|
+/// Reads this operation's own recovery hints suggest when a write's outcome
+/// stops being knowable.
+pub fn OpContract::reconcile_ops(self : OpContract) -> Array[String] {
+  copy_array(self.reconcile_ops)
+}
+
+///|
+/// Fault codes this operation uses to report an optimistic-lock conflict.
+pub fn OpContract::conflict_codes(self : OpContract) -> Array[String] {
+  copy_array(self.conflict_codes)
 }
 
 ///|
@@ -121,7 +133,7 @@ pub fn OpContract::schema_at(
 ) -> @json.Json? {
   let mut node = @schema.unwrap_nullable_schema(self.input_schema)
   if pointer == "" {
-    return Some(node)
+    return Some(deep_copy_json(node))
   }
   guard pointer.has_prefix("/") else { return None }
   for token in pointer[1:].split("/") {
@@ -138,7 +150,9 @@ pub fn OpContract::schema_at(
     guard next is Some(child) else { return None }
     node = @schema.unwrap_nullable_schema(child)
   }
-  Some(node)
+  // Copied out: the locked schema is the contract this form is bound to, and a
+  // caller editing the node in place would be editing that contract.
+  Some(deep_copy_json(node))
 }
 
 ///|
