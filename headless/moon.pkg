@@ -8,3 +8,7 @@ import {
   "z23cc/webbit/schema",
   "z23cc/webbit/spec",
 } for "test"
+
+import {
+  "z23cc/op_binding/view",
+} for "wbtest"

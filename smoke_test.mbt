@@ -228,7 +228,10 @@ test "a required secret with no safe control refuses the submit" {
 test "a write carries explicit credentials and the key its intent is frozen under" {
   let driver = @transport.BindingDriver::new(
     session=fresh_session(),
-    credentials=@transport.Credentials::bearer("tok-1"),
+    credentials=@transport.Credentials::bearer("tok-1").with_header(
+      name="iDeMpOtEnCy-kEy",
+      value="host-supplied",
+    ),
   )
   driver.register(
     @transport.OpRoute::of_spec(rename_spec(), base_path="/api").unwrap(),
@@ -261,9 +264,14 @@ test "a write carries explicit credentials and the key its intent is frozen unde
   assert_eq(request.header("Authorization"), Some("Bearer tok-1"))
   // The key is the one the intent froze, not one invented per request.
   assert_eq(request.header("Idempotency-Key"), Some("k-1"))
-  // It renders to the native wire form -- verb mapping, header block and body
-  // limits included -- in portable code, with no socket in sight.
-  assert_true(request.to_native(base_url="https://issues.example") is Ok(_))
+  let idempotency_headers = request
+    .headers()
+    .filter(entry => entry.0.to_lower() == "idempotency-key")
+  assert_eq(idempotency_headers, [("Idempotency-Key", "k-1")])
+  let wire = request.to_native(base_url="https://issues.example").unwrap()
+  assert_true(wire.headers.contains("Authorization: Bearer tok-1"))
+  assert_true(wire.headers.contains("Idempotency-Key: k-1"))
+  assert_false(wire.headers.contains("host-supplied"))
 }
 
 ///|
@@ -343,12 +351,16 @@ test "a late read is discarded instead of refreshing a clean draft" {
   // gated on that answer it never reaches the draft either.
   fake.release(stale)
   let mut late : @headless.QueryAdmission? = None
-  for event in driver.pump(fake) {
+  let events = driver.pump(fake)
+  for event in events {
     if event is Queried(admission~, ..) {
       late = Some(admission)
     }
   }
   assert_eq(late, Some(@headless.QueryAdmission::DiscardedLate))
+  assert_eq(binding_effects(events), [
+    Notice(StaleResponseDiscarded(op_name="issues_get")),
+  ])
   assert_eq(
     @view.draft_text(driver.session().draft(form).unwrap(), "/title"),
     "fresh title",
