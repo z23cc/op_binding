@@ -26,22 +26,69 @@ pub fn OpHttpRequest::new(
 
 ///|
 /// Set one header, replacing any existing one with the same name regardless of
-/// case. Replacing rather than appending is deliberate: the wire layer refuses
-/// duplicate header names, so a host extra header called `Idempotency-Key`
-/// would otherwise make every write unsendable.
+/// case and of surrounding whitespace. Replacing rather than appending is
+/// deliberate: the wire layer refuses duplicate header names, so a host extra
+/// header called `Idempotency-Key` would otherwise make every write unsendable.
+///
+/// Trimming before comparing is what stops `"Idempotency-Key "` from sitting
+/// beside the real one instead of replacing it.
 pub fn OpHttpRequest::with_header(
   self : OpHttpRequest,
   name~ : String,
   value~ : String,
 ) -> OpHttpRequest {
+  let key = header_key(name)
   let headers : Array[(String, String)] = []
   for entry in self.headers {
-    if entry.0.to_lower() != name.to_lower() {
+    if header_key(entry.0) != key {
       headers.push(entry)
     }
   }
   headers.push((name, value))
   { ..self, headers, }
+}
+
+///|
+/// The identity of a header name: case-insensitive and whitespace-insensitive,
+/// so no two spellings of one name can both survive.
+fn header_key(name : String) -> String {
+  name.trim().to_lower().to_owned()
+}
+
+///|
+/// Why one header may not be put on the wire, or `None` when it may.
+///
+/// A name must be a single HTTP token: no colon (it would move part of the name
+/// into the value), no whitespace, no control character. A value must be one
+/// line of printable text. Both rules exist because the block below is joined
+/// with newlines, and because a name that only differs by case or padding must
+/// not be able to sit beside the name it duplicates.
+fn header_fault(name : String, value : String) -> String? {
+  let trimmed = name.trim()
+  if trimmed == "" {
+    return Some("A header needs a name.")
+  }
+  for c in trimmed {
+    if c <= ' ' || c == ':' || c == '\u007f' {
+      return Some("Header names carry no colon, space or control character.")
+    }
+  }
+  for c in value {
+    if c == '\r' || c == '\n' {
+      return Some("Header values carry no line break.")
+    }
+  }
+  None
+}
+
+///|
+/// Join a base URL and a projected path without doubling the separator.
+fn join_url(base_url : String, path : String) -> String {
+  if base_url.has_suffix("/") && path.has_prefix("/") {
+    base_url[:base_url.length() - 1].to_owned() + path
+  } else {
+    base_url + path
+  }
 }
 
 ///|
@@ -67,12 +114,30 @@ pub fn OpHttpRequest::with_idempotency_key(
 
 ///|
 pub fn OpHttpRequest::header(self : OpHttpRequest, name : String) -> String? {
+  let key = header_key(name)
   for entry in self.headers {
-    if entry.0.to_lower() == name.to_lower() {
+    if header_key(entry.0) == key {
       return Some(entry.1)
     }
   }
   None
+}
+
+///|
+/// Drop one header, whatever its spelling. A read carries no replay key, and a
+/// host-supplied request must not smuggle one in.
+pub fn OpHttpRequest::without_header(
+  self : OpHttpRequest,
+  name : String,
+) -> OpHttpRequest {
+  let key = header_key(name)
+  let headers : Array[(String, String)] = []
+  for entry in self.headers {
+    if header_key(entry.0) != key {
+      headers.push(entry)
+    }
+  }
+  { ..self, headers, }
 }
 
 ///|
@@ -113,9 +178,10 @@ pub fn Credentials::with_header(
   name~ : String,
   value~ : String,
 ) -> Credentials {
+  let key = header_key(name)
   let headers : Array[(String, String)] = []
   for entry in self.headers {
-    if entry.0.to_lower() != name.to_lower() {
+    if header_key(entry.0) != key {
       headers.push(entry)
     }
   }
@@ -164,16 +230,32 @@ pub fn OpHttpRequest::to_native(
   guard native_method(self.verb) is Some(verb) else {
     return Err(UnsupportedVerb(verb=self.verb.as_str()))
   }
+  // The header block is one newline-separated string, so a newline inside a
+  // name or a value becomes a *new header line*. `Request::prepare` validates
+  // each line it is handed and would accept the smuggled one as a legitimate
+  // header of its own, so the only place this can be caught is here, before
+  // the block is joined.
   let lines : Array[String] = []
+  let seen : Array[String] = []
   for entry in self.headers {
-    lines.push("\{entry.0}: \{entry.1}")
+    match header_fault(entry.0, entry.1) {
+      Some(reason) => return Err(Rejected(reason~))
+      None => ()
+    }
+    let key = header_key(entry.0)
+    guard !seen.contains(key) else {
+      return Err(Rejected(reason="Duplicate header name."))
+    }
+    seen.push(key)
+    lines.push("\{entry.0.trim()}: \{entry.1}")
   }
-  // `Request::prepare` owns header and body validation for every NativeBit
-  // transport; duplicating its rules here would be a second, divergent one.
+  // `Request::prepare` owns the rest of header and body validation for every
+  // NativeBit transport; duplicating its rules here would be a second,
+  // divergent one.
   match
     @nb_http.Request::prepare(
       verb,
-      base_url + self.path,
+      join_url(base_url, self.path),
       headers=lines.join("\n"),
       body=self.body_text(),
     ) {

@@ -130,7 +130,11 @@ pub fn[Msg] render_form(
         None => Absent
       },
       schema: contract.schema_at(pointer),
-      composing: state.is_composing(pointer),
+      // A `custom_widget` keeps its own editor, so its composition is visible
+      // only to the state machine. Reading both sources is what lets a slot see
+      // that it is mid-composition at all.
+      composing: state.is_composing(pointer) ||
+      draft.composing_pointers().contains(pointer),
       theme,
       lift,
     }

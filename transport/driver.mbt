@@ -220,10 +220,64 @@ pub fn BindingDriver::ticket_of(self : BindingDriver, job : Int32) -> Int32? {
 ///|
 /// Cancel one request. It leaves the live snapshot, so the transport stops it,
 /// and a completion already produced for it is discarded rather than settled.
-pub fn BindingDriver::cancel(self : BindingDriver, job : Int32) -> Bool {
-  guard self.jobs.get(job) is Some(_) else { return false }
+///
+/// A cancelled *write* is also settled, because dropping the job alone would
+/// leave its intent frozen and its form locked behind a pending item that can
+/// never arrive. Which settlement is the truth depends on whether the request
+/// reached the transport: a started ticket may already have landed on the
+/// server, so it becomes `ResponseLost` and the host reconciles it; one that was
+/// never handed over certainly did not land, so it settles as a plain local
+/// refusal and the form is usable again at once.
+pub fn BindingDriver::cancel(
+  self : BindingDriver,
+  job : Int32,
+  now_ms~ : UInt64 = 0UL,
+) -> (Bool, Array[DriverEvent]) {
+  guard self.jobs.get(job) is Some(entry) else { return (false, []) }
+  let started = entry.ticket is Some(_)
+  let kind = entry.kind
   self.drop_job(job)
-  true
+  guard kind is Write(intent_id~, ..) else { return (true, []) }
+  guard self.session.intents.get(intent_id) is Some(_) else {
+    return (true, [])
+  }
+  let signal : @headless.ResponseSignal = if started {
+    ResponseLost
+  } else {
+    Faulted(
+      fault=@spec.Fault::transient(
+        code="transport.cancelled",
+        message="the request was cancelled before it reached the transport",
+        retryable=true,
+      ),
+      server_snapshot=None,
+    )
+  }
+  (true, self.settle_locally(intent_id, signal, now_ms))
+}
+
+///|
+/// Settle an intent the driver itself decided about, and report it like any
+/// other settlement so a host cannot miss the state change.
+fn BindingDriver::settle_locally(
+  self : BindingDriver,
+  intent_id : UInt64,
+  signal : @headless.ResponseSignal,
+  now_ms : UInt64,
+) -> Array[DriverEvent] {
+  let fault = match signal {
+    Faulted(fault~, ..) => Some(fault)
+    _ => None
+  }
+  let focus_form = match self.session.intents.get(intent_id) {
+    Some(intent) => Some(intent.form_instance_id)
+    None => None
+  }
+  let (session, decision, effects) = self.session.settle(intent_id, signal)
+  self.session = session
+  let events = self.dispatch(effects, now_ms, focus_form~)
+  events.push(Settled(intent_id~, decision~, fault~))
+  events
 }
 
 ///|
@@ -302,14 +356,35 @@ pub fn BindingDriver::begin_refresh_with(
   forms~ : Array[UInt64] = [],
   now_ms~ : UInt64 = 0UL,
 ) -> (Int32?, Array[DriverEvent]) {
+  // Checked before the query is opened: `begin_query` advances a generation,
+  // and one opened for a read that is never sent has to be superseded by the
+  // next real read before anything can land.
+  guard self.routes.get(op_name) is Some(_) else {
+    return (None, [ReadFailed(op_name~, reason="no route registered")])
+  }
   let (session, query) = self.session.begin_query(op_name~, canonical_query~)
   self.session = session
   let job = self.schedule(
-    request.with_credentials(self.credentials),
+    // A read is never replayed under a key, so it carries none -- including one
+    // a host-built request brought with it.
+    request.with_credentials(self.credentials).without_header("Idempotency-Key"),
     now_ms,
     Read(query~, op_name~, forms=copy_ids(forms)),
   )
   (Some(job), [])
+}
+
+///|
+/// Whether a resource key belongs to the identity this session is running under.
+/// A reply addressed to a previous subject or tenant is nobody's business here.
+fn BindingDriver::owns(
+  self : BindingDriver,
+  key : @headless.ResourceKey,
+) -> Bool {
+  let identity = self.session.identity
+  key.service_origin == identity.service_origin &&
+  key.tenant == identity.tenant &&
+  key.subject == identity.subject
 }
 
 ///|
@@ -326,10 +401,14 @@ pub fn BindingDriver::pump(
   let snapshot : Array[(Int32, OpHttpRequest)] = []
   for job in self.order {
     guard self.jobs.get(job) is Some(entry) else { continue }
-    guard entry.due_ms <= now_ms else { continue }
+    // The delay gates *starting*, never staying. A job already on the wire
+    // stays in the snapshot whatever `now_ms` says, because an omitted ticket
+    // is a cancellation: re-testing the delay here would let an omitted or
+    // rewound `now_ms` cancel a live request and hang its ticket for good.
     let ticket = match entry.ticket {
       Some(ticket) => ticket
       None => {
+        guard entry.due_ms <= now_ms else { continue }
         let ticket = self.next_ticket
         self.next_ticket = ticket + 1
         entry.ticket = Some(ticket)
@@ -371,22 +450,7 @@ fn BindingDriver::settle_write(
   guard self.routes.get(op_name) is Some(route) else {
     return [Unroutable(intent_id~, op_name~)]
   }
-  let signal = route.settle_signal(outcome)
-  let fault = match signal {
-    Faulted(fault~, ..) => Some(fault)
-    _ => None
-  }
-  // Read before settling: a settled intent may leave the ledger, taking the
-  // only record of which form submitted it with it.
-  let focus_form = match self.session.intents.get(intent_id) {
-    Some(intent) => Some(intent.form_instance_id)
-    None => None
-  }
-  let (session, decision, effects) = self.session.settle(intent_id, signal)
-  self.session = session
-  let events = self.dispatch(effects, now_ms, focus_form~)
-  events.push(Settled(intent_id~, decision~, fault~))
-  events
+  self.settle_locally(intent_id, route.settle_signal(outcome), now_ms)
 }
 
 ///|
@@ -412,9 +476,21 @@ fn BindingDriver::land_read(
     Completed(status~, body~) => {
       let parsed = parse_body(body)
       if status != route.success_status {
-        let fault = @wb_http.parse_fault_json(status, parsed, effect=ReadOnly)
+        let fault = @wb_http.parse_fault_json(
+          status,
+          parsed.payload(),
+          effect=ReadOnly,
+        )
         let events : Array[DriverEvent] = []
-        if fault.category is (Unauthorized | Forbidden) {
+        // A 401 is only this session's business when it answers this session.
+        // A reply from a superseded epoch or a previous identity is as stale as
+        // any other, and revoking on it would clear the new session's cache and
+        // cancel its live writes on the strength of an answer addressed to
+        // somebody else.
+        let current = fault.category is (Unauthorized | Forbidden) &&
+          query.epoch == self.session.session_epoch() &&
+          self.owns(query.key)
+        if current {
           // Revocation clears the cache and cancels everything on the wire, for
           // a read exactly as for a write -- through `dispatch`, so
           // `CancelInFlight` actually drops the tickets rather than being
@@ -428,7 +504,22 @@ fn BindingDriver::land_read(
         events.push(ReadFailed(op_name~, reason=fault.code))
         return events
       }
-      let payload = parsed.unwrap_or(Json::null())
+      // A success nobody can parse is a failed read, not an empty one. Handing
+      // `Json::null()` to `apply_query_response` would overwrite a valid cache
+      // entry with nothing and then push that nothing into every bound draft.
+      if parsed is Malformed(reason~) {
+        return [
+          ReadFailed(op_name~, reason="unparseable reply body: \{reason}"),
+        ]
+      }
+      let payload = parsed.payload().unwrap_or(Json::null())
+      // The route's own output contract has the last word on whether this
+      // payload belongs in the cache at all.
+      guard route.decode_output(payload) is Ok(_) else {
+        return [
+          ReadFailed(op_name~, reason="the reply did not match the contract"),
+        ]
+      }
       let revision = route.revision_of(payload)
       let (session, admission, effects) = self.session.apply_query_response(
         query,
@@ -548,31 +639,40 @@ fn BindingDriver::start_write(
 ) -> Array[DriverEvent] {
   guard self.session.intents.get(intent_id) is Some(intent) else { return [] }
   guard self.routes.get(intent.op_name) is Some(route) else {
-    return [Unroutable(intent_id~, op_name=intent.op_name)]
+    // Nothing was sent and nothing can be, so the intent is settled for the
+    // same reason a failed projection is: an unroutable operation left frozen
+    // would lock its form behind a request that will never exist.
+    let events = self.settle_locally(
+      intent_id,
+      Faulted(
+        fault=@spec.Fault::internal(
+          "no route is registered for '\{intent.op_name}'",
+          code="transport.unroutable",
+        ),
+        server_snapshot=None,
+      ),
+      now_ms,
+    )
+    events.push(Unroutable(intent_id~, op_name=intent.op_name))
+    return events
   }
   match route.project(intent.canonical_json()) {
-    Err(fault) => {
+    Err(fault) =>
       // The request was never built, so the write certainly did not happen. The
       // session settles it as the refusal it is and releases the key, rather
       // than leaving the form locked behind an intent that went nowhere.
-      let (session, decision, effects) = self.session.settle(
+      self.settle_locally(
         intent_id,
         Faulted(fault~, server_snapshot=None),
-      )
-      self.session = session
-      let events = self.dispatch(
-        effects,
         now_ms,
-        focus_form=Some(intent.form_instance_id),
       )
-      events.push(Settled(intent_id~, decision~, fault=Some(fault)))
-      events
-    }
     Ok(request) => {
       let mut request = request.with_credentials(self.credentials)
       // A read carries no key; a write carries the one its intent is frozen
       // under, for as long as that intent exists -- a replay re-sends the same.
-      if !intent.is_read() && intent.replay_key() is Some(key) {
+      if intent.is_read() {
+        request = request.without_header("Idempotency-Key")
+      } else if intent.replay_key() is Some(key) {
         request = request.with_idempotency_key(key.as_str())
       }
       ignore(

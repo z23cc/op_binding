@@ -117,6 +117,17 @@ pub fn FormViewState::is_composing(
 }
 
 ///|
+/// True while *any* control in this form holds an open IME composition.
+pub fn FormViewState::any_composing(self : FormViewState) -> Bool {
+  for _, model in self.texts {
+    if model.edit.has_marked() {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// The control the view should focus on its next frame, if any.
 pub fn FormViewState::focus_request(self : FormViewState) -> String? {
   self.focus_request
@@ -140,17 +151,26 @@ pub fn FormViewState::clear_focus_request(
 /// `FocusRequested` carries both, so a host forwards one here only when its
 /// `form_instance_id` is this state's.
 ///
-/// Refused here: a pointer this form does not draw, and one whose control holds
-/// an open composition -- moving focus mid-composition tears down the candidate
-/// window. A request already standing wins, since the first refused field is
-/// the one to correct.
+/// Refused here: a pointer this form does not draw, and any composition open
+/// anywhere in the form. Moving focus tears down the candidate window of
+/// *whatever control holds it*, not only of the control being focused, so the
+/// guard is per form and not per field. `draft` is accepted so a composition the
+/// state machine knows about -- one inside a `custom_widget`, which keeps its
+/// own editor and never appears in `texts` -- counts too.
+///
+/// A request already standing wins, since the first refused field is the one to
+/// correct.
 pub fn FormViewState::request_focus(
   self : FormViewState,
   pointer : String,
   plans~ : Array[FieldPlan],
+  draft? : @headless.DraftState,
 ) -> FormViewState {
   guard self.focus_request is None else { return self.copy() }
-  guard !self.is_composing(pointer) else { return self.copy() }
+  guard !self.any_composing() else { return self.copy() }
+  if draft is Some(state) && state.composing_pointers().length() > 0 {
+    return self.copy()
+  }
   for plan in plans {
     if plan.pointer == pointer && plan.rendered {
       return { ..self.copy(), focus_request: Some(pointer), }
@@ -262,11 +282,21 @@ pub fn FormViewState::apply(
           ),
         )
       }
+      // The fourth argument is the *selected option's* key, not the list's:
+      // it is what decides which row opens highlighted. Handing it the list key
+      // matches no option, so every open would start on nothing.
+      let current = draft_text(draft, pointer)
+      let selected = if values.contains(current) {
+        option_key(
+          form_instance_id=self.form_instance_id,
+          pointer~,
+          value=current,
+        )
+      } else {
+        0UL
+      }
       let (after, outcome) = @base.select_update(
-        model,
-        action,
-        options,
-        list_key(form_instance_id=self.form_instance_id, pointer~),
+        model, action, options, selected,
       )
       let next = self.copy()
       next.selects[pointer] = after

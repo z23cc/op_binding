@@ -34,6 +34,9 @@ pub fn ClientPool::new(
   capacity~ : Int32 = 4,
   base_url~ : String = "",
 ) -> ClientPool {
+  // A pool that admits nothing would hold every request forever while still
+  // reporting them as live.
+  let capacity = if capacity < 1 { 1 } else { capacity }
   {
     group: @mac_http.ClientGroup::new(capacity),
     base_url,
@@ -76,6 +79,19 @@ pub impl @transport.HttpTransport for ClientPool with fn poll(self, pending) {
   for ticket in dropped {
     self.prepared.remove(ticket)
   }
+  // A ticket dropped before its rendering failure was ever reported is dropped
+  // here too, or the pool would keep answering for a request nobody is waiting
+  // on -- and would re-report it on every later poll.
+  let live_failures : Array[(Int32, String)] = []
+  for failure in self.unsendable {
+    if pending.iter().any(entry => entry.0 == failure.0) {
+      live_failures.push(failure)
+    }
+  }
+  self.unsendable.clear()
+  for failure in live_failures {
+    self.unsendable.push(failure)
+  }
   for entry in pending {
     let (ticket, request) = entry
     if self.prepared.get(ticket) is Some(_) {
@@ -91,12 +107,31 @@ pub impl @transport.HttpTransport for ClientPool with fn poll(self, pending) {
       Err(Rejected(reason~)) => self.unsendable.push((ticket, reason))
     }
   }
-  // A request that cannot be rendered fails on its own ticket rather than
-  // stalling the window: the pool still polls everything else this round.
-  if self.unsendable is [failure, ..] {
+  // The full live snapshot, in increasing ticket order. Tickets past the
+  // pool's capacity wait here rather than in libcurl; because tickets only ever
+  // increase, a request already admitted stays inside the admitted prefix.
+  let snapshot : Array[(Int32, @nb_http.Request)] = []
+  for entry in pending {
+    guard self.prepared.get(entry.0) is Some(native) else { continue }
+    if snapshot.length() >= self.capacity {
+      break
+    }
+    snapshot.push((entry.0, native))
+  }
+  // `ClientGroup` is polled on every round, even when a rendering failure is
+  // waiting: omission is how a transfer is cancelled, so returning before this
+  // would leave a request the caller already dropped running on the socket.
+  guard self.group.poll(snapshot) is Some((ticket, result)) else {
+    // A request that cannot be rendered fails on its own ticket rather than
+    // stalling the window. It is reported only once nothing else completed this
+    // round, since a poll may answer for one ticket only; it keeps its place in
+    // the queue until then, and each live transfer completes at most once, so
+    // the wait is bounded.
+    //
     // Reported as `NotSent`: the request was never rendered, so the write did
     // not happen and the session may settle it as a plain refusal instead of
     // freezing its key behind a reconciliation it does not need.
+    guard self.unsendable is [failure, ..] else { return None }
     let rest : Array[(Int32, String)] = []
     for i, item in self.unsendable {
       if i > 0 {
@@ -109,18 +144,6 @@ pub impl @transport.HttpTransport for ClientPool with fn poll(self, pending) {
     }
     return Some((failure.0, Err(NotSent(reason=failure.1))))
   }
-  // The full live snapshot, in increasing ticket order. Tickets past the
-  // pool's capacity wait here rather than in libcurl; because tickets only ever
-  // increase, a request already admitted stays inside the admitted prefix.
-  let snapshot : Array[(Int32, @nb_http.Request)] = []
-  for entry in pending {
-    guard self.prepared.get(entry.0) is Some(native) else { continue }
-    if snapshot.length() >= self.capacity {
-      break
-    }
-    snapshot.push((entry.0, native))
-  }
-  guard self.group.poll(snapshot) is Some((ticket, result)) else { return None }
   self.prepared.remove(ticket)
   match result {
     Ok(response) =>

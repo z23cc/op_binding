@@ -147,6 +147,17 @@ pub fn OpRoute::revision_of(self : OpRoute, value : @json.Json) -> String? {
 }
 
 ///|
+/// Check a payload against this operation's output contract. A read uses it to
+/// refuse a reply that does not belong in the cache; `of_bind` has no output
+/// contract and accepts whatever arrives.
+pub fn OpRoute::decode_output(
+  self : OpRoute,
+  value : @json.Json,
+) -> Result[@json.Json, Array[@schema.FieldError]] {
+  (self.decode_output)(value)
+}
+
+///|
 /// This payload as draft fields, for a refresh.
 pub fn OpRoute::fields_of(
   self : OpRoute,
@@ -203,24 +214,40 @@ pub fn OpRoute::settle_signal(
     Completed(status~, body~) => {
       let parsed = parse_body(body)
       if status == self.success_status {
-        let payload = parsed.unwrap_or(Json::null())
-        match (self.decode_output)(payload) {
-          Ok(output) =>
-            Succeeded(
-              output~,
-              revision=(self.revision_of)(output),
-              invalidates=copy_keys(self.invalidates),
-            )
-          Err(errors) => OutputDecodeFailed(errors~)
+        // A success this client cannot read is not a success. Reporting it as
+        // `OutputDecodeFailed` freezes the intent in
+        // `PendingReconcile(OutputUndecodable)`, which is the truth: the write
+        // may well have landed, and only a reconcile can say. Forging
+        // `Json::null()` here would instead hand the host a committed receipt
+        // for a reply nobody could parse.
+        guard parsed is Malformed(reason~) else {
+          let payload = parsed.payload().unwrap_or(Json::null())
+          return match (self.decode_output)(payload) {
+            Ok(output) =>
+              Succeeded(
+                output~,
+                revision=(self.revision_of)(output),
+                invalidates=copy_keys(self.invalidates),
+              )
+            Err(errors) => OutputDecodeFailed(errors~)
+          }
         }
+        OutputDecodeFailed(errors=[
+          {
+            pointer: "",
+            code: "output.unparseable",
+            message: "the reply body is not JSON: \{reason}",
+          },
+        ])
       } else {
+        let payload = parsed.payload()
         let fault = @wb_http.parse_fault_json(
           status,
-          parsed,
+          payload,
           effect=self.effect,
         )
-        let snapshot = match parsed {
-          Some(payload) => (self.snapshot_of)(payload)
+        let snapshot = match payload {
+          Some(value) => (self.snapshot_of)(value)
           None => None
         }
         Faulted(fault~, server_snapshot=snapshot)
@@ -230,14 +257,34 @@ pub fn OpRoute::settle_signal(
 }
 
 ///|
+/// What a reply carried. `Empty` and `Malformed` are kept apart on purpose: a
+/// 204 with no body is a complete answer, while a 200 whose body does not parse
+/// is a reply this client cannot read -- and collapsing the two is how a
+/// corrupt success comes to be reported as an empty success.
+pub(all) enum ReplyBody {
+  Empty
+  Parsed(@json.Json)
+  Malformed(reason~ : String)
+}
+
+///|
+/// The payload, for the paths that treat an absent body as JSON `null`.
+pub fn ReplyBody::payload(self : ReplyBody) -> @json.Json? {
+  match self {
+    Parsed(json) => Some(json)
+    Empty | Malformed(_) => None
+  }
+}
+
+///|
 /// Parse a reply body under the same size, duplicate-key and numeric rules the
 /// sender applies, so a payload this client would refuse to send is also one it
 /// refuses to read.
-pub fn parse_body(body : String) -> @json.Json? {
-  guard body.trim() != "" else { return None }
+pub fn parse_body(body : String) -> ReplyBody {
+  guard body.trim() != "" else { return Empty }
   match @nb_http.parse_json_body(body) {
-    Ok(json) => Some(json)
-    Err(_) => None
+    Ok(json) => Parsed(json)
+    Err(issue) => Malformed(reason=issue.message)
   }
 }
 
@@ -284,8 +331,14 @@ fn project_rows(
   identify : (String, @json.Json) -> String?,
 ) -> @headless.FieldDraft? {
   let rows : Array[@headless.DraftRow] = []
+  let seen : Array[String] = []
   for item in items {
     guard identify(key, item) is Some(row_id) else { return None }
+    // Two rows under one id address one control. The whole field is omitted,
+    // exactly as for a missing id: a duplicate id would otherwise walk past the
+    // de-duplication `absorb_remote` relies on.
+    guard !seen.contains(row_id) else { return None }
+    seen.push(row_id)
     let values : Map[String, @headless.FieldDraft] = Map([])
     if item is Object(cells) {
       for name, cell in cells {

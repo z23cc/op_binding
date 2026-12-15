@@ -22,11 +22,17 @@ pub fn field_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64
 
 pub fn[Msg] field_plans(contract~ : @headless.OpContract, config~ : @view.FieldBindingConfig[Msg]) -> Array[@view.FieldPlan]
 
+pub fn is_scalar_json(@json.Json) -> Bool
+
 pub fn key_collisions(form_instance_id~ : UInt64, pointers~ : Array[String]) -> Array[(String, String)]
 
 pub fn native_method(@spec.HttpMethod) -> @http.Method?
 
 pub fn op_binding_version() -> String
+
+pub fn option_key(form_instance_id~ : UInt64, pointer~ : String, value~ : String) -> UInt64
+
+pub fn parse_body(String) -> @transport.ReplyBody
 
 pub fn project_draft_fields(@json.Json, row_id_of? : (String, @json.Json) -> String?) -> Map[String, @headless.FieldDraft]
 
@@ -126,6 +132,8 @@ pub using @headless {type ReconcileAction}
 pub using @headless {type ReconcileReason}
 
 pub using @headless {type ReplayKey}
+
+pub using @transport {type ReplyBody}
 
 pub using @transport {type RequestFault}
 

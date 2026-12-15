@@ -22,6 +22,8 @@ pub fn field_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64
 
 pub fn[Msg] field_plans(contract~ : @headless.OpContract, config~ : FieldBindingConfig[Msg]) -> Array[FieldPlan]
 
+pub fn is_scalar_json(@json.Json) -> Bool
+
 pub fn json_to_field_draft(@json.Json) -> @headless.FieldDraft
 
 pub fn key_collisions(form_instance_id~ : UInt64, pointers~ : Array[String]) -> Array[(String, String)]
@@ -51,6 +53,7 @@ pub(all) enum ConfigFault {
   UnknownPointer(pointer~ : String)
   RevisionSourceMisplaced(pointer~ : String, expected~ : String?)
   WriteOnlyContextValue(pointer~ : String)
+  NonScalarContextValue(pointer~ : String)
 }
 
 pub struct FieldBindingConfig[Msg] {
@@ -115,13 +118,14 @@ pub struct FormViewState {
   form_instance_id : UInt64
   // private fields
 }
+pub fn FormViewState::any_composing(Self) -> Bool
 pub fn FormViewState::apply(Self, FieldEvent, draft~ : @headless.DraftState) -> (Self, Array[@headless.DraftEvent])
 pub fn FormViewState::choice_values(Self, String) -> Array[String]
 pub fn FormViewState::clear_focus_request(Self) -> Self
 pub fn FormViewState::focus_request(Self) -> String?
 pub fn FormViewState::is_composing(Self, String) -> Bool
 pub fn FormViewState::new(form_instance_id~ : UInt64, draft~ : @headless.DraftState, plans~ : Array[FieldPlan]) -> Self
-pub fn FormViewState::request_focus(Self, String, plans~ : Array[FieldPlan]) -> Self
+pub fn FormViewState::request_focus(Self, String, plans~ : Array[FieldPlan], draft? : @headless.DraftState) -> Self
 pub fn FormViewState::select_model(Self, String) -> @base.SelectModel
 pub fn FormViewState::sync_from_draft(Self, draft~ : @headless.DraftState) -> Self
 pub fn FormViewState::text_model(Self, String) -> @base.TextInputModel?

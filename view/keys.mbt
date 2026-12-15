@@ -29,22 +29,40 @@ fn non_zero(key : UInt64) -> UInt64 {
 }
 
 ///|
+/// One variable part of a key, length-prefixed.
+///
+/// Concatenating caller-supplied strings with a separator is ambiguous whenever
+/// the strings may contain that separator -- and a JSON pointer, a row id and an
+/// enum value all may contain `/`. `("a/b", "c")` and `("a", "b/c")` would hash
+/// to one key, so two different controls would share a NBAX identity. Prefixing
+/// each part with its own length makes the split unique.
+fn segment(text : String) -> String {
+  "\{text.length()}:\{text}"
+}
+
+///|
 /// The input control's key for one field of one form instance.
 pub fn field_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64 {
-  non_zero(@element.hash_key_str("opb/field/\{form_instance_id}\{pointer}"))
+  non_zero(
+    @element.hash_key_str("opb/field/\{form_instance_id}/\{segment(pointer)}"),
+  )
 }
 
 ///|
 /// The key of the `ErrorMessage` node that names `field_key` as its owner.
 /// A separate namespace, so an error node can never land on its own control.
 pub fn error_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64 {
-  non_zero(@element.hash_key_str("opb/error/\{form_instance_id}\{pointer}"))
+  non_zero(
+    @element.hash_key_str("opb/error/\{form_instance_id}/\{segment(pointer)}"),
+  )
 }
 
 ///|
 /// The key of the option list a `Choice` field opens in a host overlay.
 pub fn list_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64 {
-  non_zero(@element.hash_key_str("opb/list/\{form_instance_id}\{pointer}"))
+  non_zero(
+    @element.hash_key_str("opb/list/\{form_instance_id}/\{segment(pointer)}"),
+  )
 }
 
 ///|
@@ -59,7 +77,7 @@ pub fn row_field_key(
 ) -> UInt64 {
   non_zero(
     @element.hash_key_str(
-      "opb/row/\{form_instance_id}\{pointer}/\{row_id}/\{field}",
+      "opb/row/\{form_instance_id}/\{segment(pointer)}/\{segment(row_id)}/\{segment(field)}",
     ),
   )
 }
@@ -72,7 +90,9 @@ pub fn option_key(
   value~ : String,
 ) -> UInt64 {
   non_zero(
-    @element.hash_key_str("opb/option/\{form_instance_id}\{pointer}/\{value}"),
+    @element.hash_key_str(
+      "opb/option/\{form_instance_id}/\{segment(pointer)}/\{segment(value)}",
+    ),
   )
 }
 

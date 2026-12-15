@@ -12,7 +12,7 @@ import {
 // Values
 pub fn native_method(@spec.HttpMethod) -> @z23cc/nativebit/http.Method?
 
-pub fn parse_body(String) -> @json.Json?
+pub fn parse_body(String) -> ReplyBody
 
 pub fn project_draft_fields(@json.Json, row_id_of? : (String, @json.Json) -> String?) -> Map[String, @headless.FieldDraft]
 
@@ -24,7 +24,7 @@ pub struct BindingDriver {
 }
 pub fn BindingDriver::begin_refresh(Self, op_name~ : String, canonical_query? : String, forms? : Array[UInt64], now_ms? : UInt64) -> (Int32?, Array[DriverEvent])
 pub fn BindingDriver::begin_refresh_with(Self, op_name~ : String, request~ : OpHttpRequest, canonical_query? : String, forms? : Array[UInt64], now_ms? : UInt64) -> (Int32?, Array[DriverEvent])
-pub fn BindingDriver::cancel(Self, Int32) -> Bool
+pub fn BindingDriver::cancel(Self, Int32, now_ms? : UInt64) -> (Bool, Array[DriverEvent])
 pub fn BindingDriver::close_form(Self, UInt64) -> Unit
 pub fn BindingDriver::draft(Self, UInt64) -> @headless.DraftState?
 pub fn BindingDriver::edit(Self, UInt64, @headless.DraftEvent) -> Array[DriverEvent]
@@ -111,6 +111,7 @@ pub fn OpHttpRequest::to_native(Self, base_url? : String) -> Result[@z23cc/nativ
 pub fn OpHttpRequest::with_credentials(Self, Credentials) -> Self
 pub fn OpHttpRequest::with_header(Self, name~ : String, value~ : String) -> Self
 pub fn OpHttpRequest::with_idempotency_key(Self, String) -> Self
+pub fn OpHttpRequest::without_header(Self, String) -> Self
 
 pub struct OpRoute {
   op_name : String
@@ -118,6 +119,7 @@ pub struct OpRoute {
   success_status : Int32
   // private fields
 }
+pub fn OpRoute::decode_output(Self, @json.Json) -> Result[@json.Json, Array[@schema.FieldError]]
 pub fn OpRoute::fields_of(Self, @json.Json) -> Map[String, @headless.FieldDraft]
 pub fn OpRoute::invalidates(Self) -> Array[@headless.ResourceKey]
 pub fn OpRoute::of_bind(op_name~ : String, effect~ : @spec.Effect, bind~ : @spec.HttpBind, base_path? : String, query_policy? : @z23cc/webbit/http.QueryOmissionPolicy, revision_of? : (@json.Json) -> String?, snapshot_of? : (@json.Json) -> @headless.ServerSnapshot?, fields_of? : (@json.Json) -> Map[String, @headless.FieldDraft], invalidates? : Array[@headless.ResourceKey]) -> Self
@@ -125,6 +127,13 @@ pub fn[I, O, E] OpRoute::of_spec(@spec.OpSpec[I, O, E], base_path? : String, rev
 pub fn OpRoute::project(Self, @json.Json) -> Result[OpHttpRequest, @spec.Fault]
 pub fn OpRoute::revision_of(Self, @json.Json) -> String?
 pub fn OpRoute::settle_signal(Self, TransportOutcome) -> @headless.ResponseSignal
+
+pub(all) enum ReplyBody {
+  Empty
+  Parsed(@json.Json)
+  Malformed(reason~ : String)
+}
+pub fn ReplyBody::payload(Self) -> @json.Json?
 
 #derive(Eq, @debug.Debug)
 pub(all) enum RequestFault {

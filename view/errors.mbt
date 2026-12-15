@@ -47,7 +47,12 @@ pub fn FieldErrors::of_fault(
     Some(pointer) => out.route(pointer, fault.message, known)
     None => ()
   }
-  if out.by_pointer.length() == 0 && fault.message != "" {
+  // The bare message is the last resort, and only when nothing above said
+  // anything: a fault whose pointer landed in the summary has already reported
+  // this message, with the pointer attached.
+  if out.by_pointer.length() == 0 &&
+    out.summary.length() == 0 &&
+    fault.message != "" {
     out.push_summary(fault.message)
   }
   out
@@ -82,8 +87,10 @@ fn FieldErrors::route(
     match self.by_pointer.get(pointer) {
       // Several errors on one control: shown together rather than the last one
       // winning, because each is a separate reason the value was refused.
+      // Compared reason by reason, not as a substring -- "too long" is not
+      // already reported by "value is too long for this field".
       Some(previous) =>
-        if !previous.contains(text) {
+        if !previous.split("; ").any(part => part == text) {
           self.by_pointer[pointer] = previous + "; " + text
         }
       None => self.by_pointer[pointer] = text

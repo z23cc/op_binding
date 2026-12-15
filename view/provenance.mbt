@@ -165,6 +165,12 @@ pub(all) enum ConfigFault {
   /// A `writeOnly` pointer seeded as a `ContextValue`. A secret the user never
   /// typed must not be parked in a draft field.
   WriteOnlyContextValue(pointer~ : String)
+  /// A `ContextValue` holding an object or an array. A draft field is a scalar,
+  /// so there is nothing to seed it with and nothing to draw; binding the leaf
+  /// pointers individually says what was meant. Refused rather than dropped:
+  /// passing validation and then vanishing is how a required field comes to be
+  /// `bound` in the plan and empty on the wire.
+  NonScalarContextValue(pointer~ : String)
 }
 
 ///|
@@ -209,9 +215,11 @@ pub fn[Msg] FieldBindingConfig::validate(
             ),
           )
         }
-      ContextValue(_) =>
+      ContextValue(value) =>
         if contract.is_write_only(pointer) {
           faults.push(WriteOnlyContextValue(pointer~))
+        } else if !is_scalar_json(value) {
+          faults.push(NonScalarContextValue(pointer~))
         }
       UserInput => ()
     }
@@ -236,9 +244,22 @@ pub fn[Msg] FieldBindingConfig::seed_values(
     guard is_pointer(pointer) && !contract.is_write_only(pointer) else {
       continue
     }
+    // In step with `validate`, which refuses a non-scalar outright: nothing is
+    // written rather than an `Absent` that reads like a value the host supplied.
+    guard is_scalar_json(value) else { continue }
     out[pointer] = json_to_field_draft(value)
   }
   out
+}
+
+///|
+/// Whether a JSON value has a draft field to live in. An object or an array has
+/// no scalar control and no `FieldDraft` spelling.
+pub fn is_scalar_json(value : @json.Json) -> Bool {
+  match value {
+    Object(_) | Array(_) => false
+    _ => true
+  }
 }
 
 ///|

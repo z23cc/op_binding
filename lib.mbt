@@ -95,10 +95,12 @@ pub using @view {
   widget_kind_of,
   draft_text,
   draft_bool,
+  is_scalar_json,
 
   // Stable control keys
   field_key,
   error_key,
+  option_key,
   row_field_key,
   key_collisions,
 }
@@ -116,6 +118,7 @@ pub using @transport {
   // Routes and reply classification
   type OpRoute,
   type TransportOutcome,
+  type ReplyBody,
 
   // The one effect loop both escape hatches run through
   type DriverEvent,
@@ -128,4 +131,5 @@ pub using @transport {
   // Entry points
   native_method,
   project_draft_fields,
+  parse_body,
 }
