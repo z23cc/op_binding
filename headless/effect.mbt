@@ -45,6 +45,12 @@ pub(all) enum NoticeKind {
   ReceiptDecodeHalted(intent_id~ : UInt64)
   /// A reconciliation exit arrived for an intent that is no longer frozen.
   StaleReconcileIgnored(intent_id~ : UInt64)
+  /// The conflict cannot be resolved yet: the server sent no usable revision,
+  /// so the host must re-read before the user is asked to decide.
+  ConflictNeedsRefresh(op_name~ : String, conflict_edit_gen~ : UInt64)
+  /// The user reconciled an undecodable receipt; writes may flow again and the
+  /// record is archived for audit.
+  ReceiptHaltAcknowledged(intent_id~ : UInt64)
   /// Local validation refused the submit.
   ValidationFailed(Array[@schema.FieldError])
   /// The submit never left the client.

@@ -70,7 +70,7 @@ pub fn[I, O, E] OpContract::of_spec(
 ///|
 /// The locked JSON Schema of this operation's input.
 pub fn OpContract::input_schema(self : OpContract) -> @json.Json {
-  self.input_schema
+  deep_copy_json(self.input_schema)
 }
 
 ///|
@@ -271,6 +271,14 @@ fn collect_write_only_pointers(
   pointer : String,
   out : Set[String],
 ) -> Unit {
+  // `nullable(x).secret()` leaves the marker on the `anyOf` wrapper, while
+  // `nullable(x.secret())` leaves it on the inner branch that
+  // `unwrap_nullable_schema` returns. Check the raw node first, then the
+  // unwrapped one, or a nullable secret leaks.
+  if node is Object(raw) && raw.get("writeOnly") is Some(True) {
+    out.insert(pointer)
+    return
+  }
   let unwrapped = @schema.unwrap_nullable_schema(node)
   guard unwrapped is Object(fields) else { return }
   if fields.get("writeOnly") is Some(True) {

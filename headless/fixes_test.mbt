@@ -120,10 +120,13 @@ test "a duplicate success cannot record a second receipt for the same intent" {
   assert_eq(decision, Committed(received_at_seq=1UL))
   let (session, _, effects) = session.settle(intent.intent_id, signal)
   assert_eq(effects, [])
-  assert_eq(session.receipts.records().length(), 1)
+  assert_eq(session.receipts.records_for(session.identity).length(), 1)
   assert_eq(session.receipts.next_received_at_seq, 2UL)
   assert_eq(
-    session.receipts.for_intent(intent.intent_id).unwrap().decoded_output(),
+    session.receipts
+    .for_intent(intent.intent_id, scope=session.identity)
+    .unwrap()
+    .decoded_output(),
     output,
   )
 }
@@ -394,7 +397,7 @@ test "a second receipt halt reports the record the latch actually kept" {
   assert_eq(second_effects, [
     Notice(ReceiptDecodeHalted(intent_id=first.intent_id)),
   ])
-  let halted = session.receipts.halted().unwrap()
+  let halted = session.receipts.halted_for(session.identity).unwrap()
   assert_eq(halted.intent_id, first.intent_id)
   assert_true(halted.raw_payload() == Json::string("first payload"))
 }

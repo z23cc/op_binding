@@ -58,7 +58,7 @@ fn assert_frozen(
   assert_true(frozen.replay_key() == intent.replay_key())
   assert_eq(frozen.canonical_json(), intent.canonical_json())
   assert_eq(next.keys_issued_count(), session.keys_issued_count())
-  assert_true(next.receipts.for_intent(intent_id) is None)
+  assert_true(next.receipts.for_intent(intent_id, scope=next.identity) is None)
   assert_blocked(next, intent.form_instance_id, ReconcileLockHeld(intent_id~))
 }
 
@@ -201,7 +201,7 @@ test "field errors preserve RFC 6901 paths when requesting focus" {
     session.intents.get(intent.intent_id).unwrap().status,
     Refused(code="invalid_fields"),
   )
-  assert_false(session.receipts.is_halted())
+  assert_false(session.receipts.is_halted_for(session.identity))
 }
 
 ///|
@@ -230,7 +230,7 @@ test "known rejections and unknown intent IDs never produce a receipt" {
   assert_eq(decision, UnknownIntent(intent_id=missing))
   assert_eq(effects, [])
   assert_eq(next.intents.intent_ids(), [intent.intent_id])
-  assert_eq(next.receipts.records().length(), 0)
+  assert_eq(next.receipts.records_for(next.identity).length(), 0)
 }
 
 ///|
@@ -280,7 +280,9 @@ test "explicit replay uses the same frozen key and refuses across identities" {
   assert_eq(replaying.keys_issued_count(), 1)
   let (switched, _) = session.switch_identity(other_identity())
   let (refused, effects) = switched.resolve(intent_id, ReplaySameKey)
-  assert_eq(effects, [Notice(AccessRevoked)])
+  // Refusing another identity's reconciliation exit is a stale-exit report, not
+  // a revocation of the identity now signed in.
+  assert_eq(effects, [Notice(StaleReconcileIgnored(intent_id~))])
   let frozen = refused.intents.get(intent_id).unwrap()
   assert_eq(frozen.status, PendingReconcile(reason=ResponseLost))
   assert_eq(frozen.attempts, original.attempts)

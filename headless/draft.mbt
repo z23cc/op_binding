@@ -62,7 +62,7 @@ pub fn DraftRow::new(
   fields~ : Map[String, FieldDraft],
 ) -> DraftRow? {
   guard row_id.trim() != "" else { return None }
-  Some({ row_id, fields: copy_string_map(fields), })
+  Some({ row_id, fields: deep_copy_draft_map(fields), })
 }
 
 ///|
@@ -92,7 +92,7 @@ pub fn ServerSnapshot::new(
   revision? : String,
   values~ : Map[String, FieldDraft],
 ) -> ServerSnapshot {
-  { revision, values: copy_string_map(values), }
+  { revision, values: deep_copy_draft_map(values), }
 }
 
 ///|
@@ -100,7 +100,22 @@ pub fn ServerSnapshot::field(
   self : ServerSnapshot,
   pointer : String,
 ) -> FieldDraft? {
-  self.values.get(pointer)
+  match self.values.get(pointer) {
+    Some(value) => Some(deep_copy_field_draft(value))
+    None => None
+  }
+}
+
+///|
+/// Every pointer the server reported, so a reload adopts fields the draft never
+/// held rather than silently dropping them.
+pub fn ServerSnapshot::pointers(self : ServerSnapshot) -> Array[String] {
+  let out : Array[String] = []
+  for pointer, _ in self.values {
+    out.push(pointer)
+  }
+  out.sort()
+  out
 }
 
 ///|
@@ -192,7 +207,7 @@ pub fn DraftState::new(
     edit_gen: 0UL,
     dirty: false,
     contract,
-    fields: copy_string_map(values),
+    fields: deep_copy_draft_map(values),
     composing: Set([]),
     pending_conflict: None,
     applied_seq: 0UL,
@@ -208,7 +223,10 @@ pub fn DraftState::contract(self : DraftState) -> OpContract {
 
 ///|
 pub fn DraftState::field(self : DraftState, pointer : String) -> FieldDraft? {
-  self.fields.get(pointer)
+  match self.fields.get(pointer) {
+    Some(value) => Some(deep_copy_field_draft(value))
+    None => None
+  }
 }
 
 ///|
@@ -233,8 +251,10 @@ pub fn DraftState::is_composing(self : DraftState) -> Bool {
 
 ///|
 /// True while a background refresh or a receipt must leave this draft alone.
+/// An unresolved conflict counts: refreshing underneath one would detach the
+/// draft from the snapshot the user is being asked to judge.
 pub fn DraftState::is_locked(self : DraftState) -> Bool {
-  self.dirty || !self.composing.is_empty()
+  self.dirty || !self.composing.is_empty() || self.pending_conflict is Some(_)
 }
 
 ///|
@@ -250,12 +270,35 @@ pub fn DraftState::validate(self : DraftState) -> ValidationGate {
   if !self.composing.is_empty() {
     return SuppressedWhileComposing(sorted_pointers(self.composing))
   }
-  match self.to_input_json() {
+  match self.staged_input_json() {
     Err(errors) => Checked(errors)
-    Ok(raw) =>
-      match self.contract.normalize(raw) {
+    Ok(staged) =>
+      match self.contract.normalize(staged) {
         Err(errors) => Checked(errors)
         Ok(_) => Checked([])
+      }
+  }
+}
+
+///|
+/// The draft assembled *and* baselined: the revision pointer is filled from this
+/// draft's own locked `base_revision`, never from the cache's latest. `submit`
+/// and `validate` both go through here, so what the user is told is valid is
+/// exactly what gets frozen.
+pub fn DraftState::staged_input_json(
+  self : DraftState,
+) -> Result[@json.Json, Array[@schema.FieldError]] {
+  let raw = match self.to_input_json() {
+    Err(errors) => return Err(errors)
+    Ok(json) => json
+  }
+  match self.contract.revision_pointer {
+    None => Ok(raw)
+    Some(pointer) =>
+      match self.base_revision {
+        Some(revision) =>
+          Ok(set_at_pointer(raw, pointer, Json::string(revision)))
+        None => Ok(raw)
       }
   }
 }
@@ -430,8 +473,21 @@ fn DraftState::snapshot_json(
 fn DraftState::settle_submitted(
   self : DraftState,
   revision~ : String?,
+  received_at_seq~ : UInt64,
 ) -> DraftState {
-  { ..self, base_revision: revision, dirty: false, pending_conflict: None, }
+  {
+    ..self,
+    base_revision: revision,
+    dirty: false,
+    pending_conflict: None,
+    // Advance the applied watermark, or an older `ReceiptApply` landing later
+    // would still be accepted and roll the fields and the revision back.
+    applied_seq: if received_at_seq > self.applied_seq {
+      received_at_seq
+    } else {
+      self.applied_seq
+    },
+  }
 }
 
 ///|
@@ -464,14 +520,13 @@ pub fn DraftState::apply(
         self.absorb_remote(revision, values, applied_seq=Some(received_at_seq))
       }
     ConflictDetected(intent_id~, server_snapshot~) => {
-      let pending = {
-        conflict_edit_gen: self.edit_gen,
-        intent_id,
-        server_snapshot,
-      }
+      // A new conflict advances the generation, which voids any confirmation the
+      // user was still holding for the previous one.
+      let edit_gen = self.edit_gen + 1UL
+      let pending = { conflict_edit_gen: edit_gen, intent_id, server_snapshot, }
       (
-        { ..self, pending_conflict: Some(pending), },
-        [Notice(ConflictPending(conflict_edit_gen=self.edit_gen))],
+        { ..self, edit_gen, pending_conflict: Some(pending), },
+        [Notice(ConflictPending(conflict_edit_gen=edit_gen))],
       )
     }
     ConfirmConflict(action~, confirmed_edit_gen~) =>
@@ -499,7 +554,10 @@ pub fn DraftState::apply(
             self.resolve_conflict(action, pending)
           }
       }
-    DismissConflict => ({ ..self, pending_conflict: None, }, [])
+    // Dismissing also advances the generation: a confirmation minted while the
+    // banner was up must not apply to whatever comes next.
+    DismissConflict =>
+      ({ ..self, pending_conflict: None, edit_gen: self.edit_gen + 1UL, }, [])
   }
 }
 
@@ -541,7 +599,9 @@ fn DraftState::write_field(
     )
   }
   let fields = copy_string_map(self.fields)
-  fields[pointer] = value
+  // Copied in: the host keeps its reference to the value it handed over, and
+  // mutating it later must not change the draft without an event.
+  fields[pointer] = deep_copy_field_draft(value)
   let composing_set = copy_string_set(self.composing)
   match composing {
     Some(true) => composing_set.insert(pointer)
@@ -579,7 +639,7 @@ fn DraftState::absorb_remote(
   let fields = copy_string_map(self.fields)
   for pointer, value in values {
     if is_pointer(pointer) {
-      fields[pointer] = value
+      fields[pointer] = deep_copy_field_draft(value)
     }
   }
   (
@@ -594,20 +654,41 @@ fn DraftState::resolve_conflict(
   action : ConflictAction,
   pending : PendingConflict,
 ) -> (DraftState, Array[Effect]) {
+  // A 409 that carried no usable snapshot cannot be resolved: adopting it would
+  // blank the baseline and clear `dirty` on the strength of nothing. Keep the
+  // conflict standing and make the host re-read first.
+  guard pending.server_snapshot.revision is Some(server_revision) else {
+    return (
+      self,
+      [
+        Notice(
+          ConflictNeedsRefresh(
+            op_name=self.contract.op_name,
+            conflict_edit_gen=pending.conflict_edit_gen,
+          ),
+        ),
+      ],
+    )
+  }
   match action {
     ReloadFromServer => {
       let fields : Map[String, FieldDraft] = Map([])
       for pointer in self.field_pointers() {
-        match pending.server_snapshot.field(pointer) {
-          Some(value) => fields[pointer] = value
-          None => fields[pointer] = self.fields.get(pointer).unwrap()
+        fields[pointer] = self.fields.get(pointer).unwrap()
+      }
+      // Every pointer the server reported, not just the ones this draft already
+      // had: a field the server added since the form opened must not be dropped
+      // on reload.
+      for pointer in pending.server_snapshot.pointers() {
+        if is_pointer(pointer) {
+          fields[pointer] = pending.server_snapshot.field(pointer).unwrap()
         }
       }
       (
         {
           ..self,
           fields,
-          base_revision: pending.server_snapshot.revision,
+          base_revision: Some(server_revision),
           dirty: false,
           pending_conflict: None,
           edit_gen: self.edit_gen + 1UL,
@@ -621,7 +702,7 @@ fn DraftState::resolve_conflict(
       (
         {
           ..self,
-          base_revision: pending.server_snapshot.revision,
+          base_revision: Some(server_revision),
           pending_conflict: None,
           edit_gen: self.edit_gen + 1UL,
         },

@@ -34,6 +34,9 @@ pub(all) enum ReconcileReason {
   /// The response arrived but did not decode against the output contract, so
   /// whether the write landed is unknown.
   OutputUndecodable
+  /// The session this write was sent in was torn down -- identity switch or
+  /// revocation -- before its reply could be accounted for.
+  ScopeClosed
 }
 
 ///|
@@ -72,6 +75,18 @@ pub struct FrozenIntent {
   /// The draft generation this submit froze. A later receipt may only
   /// re-baseline the draft while it still stands at this generation.
   submitted_edit_gen : UInt64
+  /// The session generation this attempt was dispatched under. A reply stamped
+  /// with an older generation belongs to a session that has since been torn
+  /// down and must not settle anything.
+  epoch : UInt64
+  /// Latched the moment this write's outcome stops being knowable. Once true it
+  /// is never cleared by a refusal -- only a decoded receipt clears it -- so no
+  /// path can unlock the key for a fresh-key resubmit.
+  outcome_uncertain : Bool
+  /// Snapshots taken at freeze time, so a closed form or a swapped catalog
+  /// cannot strip the recovery hints off an in-flight write.
+  reconcile_ops : Array[String]
+  conflict_codes : Array[String]
   request_seq : UInt64
   status : IntentStatus
   attempts : Int32
@@ -83,7 +98,9 @@ pub struct FrozenIntent {
 ///|
 /// The exact bytes to send. Transport only -- never a snapshot, never a log.
 pub fn FrozenIntent::canonical_json(self : FrozenIntent) -> @json.Json {
-  self.canonical_json
+  // Copied out: the frozen arguments are what the key is bound to, so a caller
+  // must not be able to edit them in place after the fact.
+  deep_copy_json(self.canonical_json)
 }
 
 ///|
@@ -106,8 +123,19 @@ pub fn FrozenIntent::diagnostic(self : FrozenIntent) -> @json.Json {
     },
     "keyed": Json::boolean(self.replay_key is Some(_)),
     "attempts": Json::number(self.attempts.to_double()),
-    "input": self.redacted_json,
+    "outcome_uncertain": Json::boolean(self.outcome_uncertain),
+    "epoch": Json::string(self.epoch.to_string()),
+    "input": deep_copy_json(self.redacted_json),
   })
+}
+
+///|
+/// True when `code` is one of the conflict codes frozen with this intent.
+pub fn FrozenIntent::is_conflict_code(
+  self : FrozenIntent,
+  code : String,
+) -> Bool {
+  self.conflict_codes.contains(code)
 }
 
 ///|
@@ -165,10 +193,14 @@ pub fn IntentLedger::blocking_intent(
   self : IntentLedger,
   form_instance_id~ : UInt64,
   op_name~ : String,
+  scope~ : IntentScope,
 ) -> FrozenIntent? {
   for id in self.intent_ids() {
     let intent = self.intents.get(id).unwrap()
-    if intent.form_instance_id == form_instance_id &&
+    // Scoped: an intent frozen under a signed-out identity must never lock the
+    // form for whoever signs in next.
+    if intent.scope == scope &&
+      intent.form_instance_id == form_instance_id &&
       intent.op_name == op_name &&
       intent.is_pending() {
       return Some(intent)
@@ -188,6 +220,7 @@ fn IntentLedger::freeze(
   canonical_json~ : @json.Json,
   base_revision~ : String?,
   submitted_edit_gen~ : UInt64,
+  epoch~ : UInt64,
   replay_key~ : ReplayKey?,
 ) -> (IntentLedger, FrozenIntent) {
   let intent = {
@@ -199,10 +232,14 @@ fn IntentLedger::freeze(
     effect: contract.effect,
     base_revision,
     submitted_edit_gen,
+    epoch,
+    outcome_uncertain: false,
+    reconcile_ops: contract.reconcile_ops,
+    conflict_codes: contract.conflict_codes,
     request_seq: self.next_request_seq,
     status: Prepared,
     attempts: 0,
-    canonical_json,
+    canonical_json: deep_copy_json(canonical_json),
     redacted_json: contract.redact(canonical_json),
     replay_key,
   }
@@ -229,31 +266,150 @@ fn IntentLedger::replace(
 }
 
 ///|
-/// Record a status change. Returns the ledger unchanged for an unknown id.
-fn IntentLedger::set_status(
-  self : IntentLedger,
-  intent_id : UInt64,
-  status : IntentStatus,
-) -> IntentLedger {
-  match self.intents.get(intent_id) {
-    None => self
-    Some(intent) => self.replace({ ..intent, status, })
+/// Everything that can move an intent. Every legal `(status, event)` pair is
+/// spelled out in `FrozenIntent::step`; anything missing from that table is
+/// refused rather than silently applied, which is what keeps `settle`,
+/// `resolve`, `switch_identity` and `revoke_access` from each inventing their
+/// own rules about where an intent may go.
+pub(all) enum IntentEvent {
+  /// Handed to the wire under `epoch`: the first dispatch, the bounded
+  /// `idempotency.in_flight` retry, and the user's explicit replay all use this,
+  /// because all three resend the identical frozen payload under the same key.
+  Replay(epoch~ : UInt64)
+  /// A receipt decoded. The only event that clears `outcome_uncertain`.
+  Committed
+  /// The outcome stopped being knowable.
+  OutcomeUncertain(reason~ : ReconcileReason)
+  /// Refused on an optimistic-lock conflict.
+  ConflictRefusal
+  /// The key is bound to other arguments server-side.
+  KeyCollision
+  /// A definitive refusal that says the write did not happen.
+  Refusal(code~ : String)
+  /// An identity switch or a revocation tore down the session this was sent in.
+  Quiesce(reason~ : ReconcileReason)
+  /// A read proved the state; the user closed the item out.
+  UserMarkReconciled
+  /// The user gave up, releasing the pending-item lock.
+  UserAbandon
+}
+
+///|
+/// Apply one event. `None` means the pair is illegal and nothing moves.
+///
+/// The `outcome_uncertain` latch lives here rather than at the call sites: a
+/// refusal or a conflict arriving on a write whose outcome is already unknown
+/// keeps it in `PendingReconcile` instead of unlocking it, so there is no route
+/// from "might have landed" to "safe to resubmit under a new key".
+pub fn FrozenIntent::step(
+  self : FrozenIntent,
+  event : IntentEvent,
+) -> FrozenIntent? {
+  match (self.status, event) {
+    (Prepared | InFlight | PendingReconcile(_) | KeyCollided, Replay(epoch~)) =>
+      Some({ ..self, status: InFlight, epoch, attempts: self.attempts + 1, })
+    (Prepared | InFlight, Committed) =>
+      Some({ ..self, status: Succeeded, outcome_uncertain: false, })
+    (Prepared | InFlight, OutcomeUncertain(reason~)) =>
+      Some({
+        ..self,
+        status: PendingReconcile(reason~),
+        outcome_uncertain: !self.is_read(),
+      })
+    (Prepared | InFlight, Quiesce(reason~)) =>
+      // A read has nothing at stake: close it out. A write that was already on
+      // the wire may well have landed, so it keeps its key and gains a
+      // reconciliation exit instead of being stranded in `Prepared`.
+      if self.is_read() {
+        Some({ ..self, status: Refused(code="binding.scope_closed"), })
+      } else {
+        Some({
+          ..self,
+          status: PendingReconcile(reason~),
+          outcome_uncertain: true,
+        })
+      }
+    (Prepared | InFlight, ConflictRefusal) =>
+      Some({
+        ..self,
+        status: if self.outcome_uncertain {
+          self.uncertain_status()
+        } else {
+          ConflictRefused
+        },
+      })
+    (Prepared | InFlight, KeyCollision) =>
+      Some({
+        ..self,
+        status: if self.outcome_uncertain {
+          self.uncertain_status()
+        } else {
+          KeyCollided
+        },
+      })
+    (Prepared | InFlight, Refusal(code~)) =>
+      Some({
+        ..self,
+        status: if self.outcome_uncertain {
+          self.uncertain_status()
+        } else {
+          Refused(code~)
+        },
+      })
+    (PendingReconcile(_) | KeyCollided, UserMarkReconciled) =>
+      Some({ ..self, status: Succeeded, outcome_uncertain: false, })
+    (PendingReconcile(_) | KeyCollided, UserAbandon) =>
+      Some({ ..self, status: Abandoned, })
+    _ => None
   }
 }
 
 ///|
-/// Count one more attempt under the *same* key.
-fn IntentLedger::count_attempt(
+/// Where an outcome-uncertain write stays no matter what else arrives.
+fn FrozenIntent::uncertain_status(self : FrozenIntent) -> IntentStatus {
+  match self.status {
+    PendingReconcile(reason~) => PendingReconcile(reason~)
+    _ =>
+      PendingReconcile(
+        reason=OutcomeUnknown(code="idempotency.outcome_unknown"),
+      )
+  }
+}
+
+///|
+/// Apply an event to one intent. The ledger is returned unchanged when the id is
+/// unknown or the transition is illegal.
+fn IntentLedger::apply_event(
   self : IntentLedger,
   intent_id : UInt64,
+  event : IntentEvent,
 ) -> IntentLedger {
   match self.intents.get(intent_id) {
     None => self
     Some(intent) =>
-      self.replace({
-        ..intent,
-        attempts: intent.attempts + 1,
-        status: InFlight,
-      })
+      match intent.step(event) {
+        None => self
+        Some(next) => self.replace(next)
+      }
   }
+}
+
+///|
+/// Sweep every live intent of `scope` when its session is torn down, so none is
+/// left stranded in `Prepared` holding a form hostage.
+fn IntentLedger::quiesce_scope(
+  self : IntentLedger,
+  scope~ : IntentScope,
+  reason~ : ReconcileReason,
+) -> (IntentLedger, Array[UInt64]) {
+  let swept : Array[UInt64] = []
+  let mut ledger = self
+  for id in self.intent_ids() {
+    let intent = self.intents.get(id).unwrap()
+    if intent.scope == scope && intent.status is (Prepared | InFlight) {
+      ledger = ledger.apply_event(id, Quiesce(reason~))
+      swept.push(id)
+    }
+  }
+  (ledger, swept)
 }

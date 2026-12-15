@@ -64,7 +64,7 @@ pub struct ResourceEntry {
 
 ///|
 pub fn ResourceEntry::value(self : ResourceEntry) -> @json.Json {
-  self.value
+  deep_copy_json(self.value)
 }
 
 ///|
@@ -145,6 +145,12 @@ pub fn ResourceCache::admit(
   in_flight.remove(ticket.query_gen)
   let cleared = { ..self, in_flight, }
   guard ticket.epoch == self.epoch else { (cleared, DiscardedStaleEpoch) }
+  // The ticket must be one this cache issued and has not yet retired, so a
+  // forged or replayed ticket -- or one belonging to a torn-down session --
+  // cannot inject a value.
+  guard self.in_flight.get(ticket.query_gen) == Some(ticket.key) else {
+    return (cleared, DiscardedStaleEpoch)
+  }
   if self.admitted_gen.get(ticket.key) is Some(landed) &&
     landed >= ticket.query_gen {
     return (cleared, DiscardedLate)
@@ -155,7 +161,7 @@ pub fn ResourceCache::admit(
     query_gen: ticket.query_gen,
     epoch: ticket.epoch,
     revision,
-    value,
+    value: deep_copy_json(value),
   }
   let admitted_gen = copy_map(self.admitted_gen)
   admitted_gen[ticket.key] = ticket.query_gen
@@ -169,12 +175,18 @@ pub fn ResourceCache::invalidate(
   keys : Array[ResourceKey],
 ) -> ResourceCache {
   let entries = copy_map(self.entries)
+  let admitted_gen = copy_map(self.admitted_gen)
+  let barrier = self.next_query_gen - 1UL
   for key in keys {
     entries.remove(key)
+    // Raise the freshness barrier past every ticket issued before this write, so
+    // each of those replies is `DiscardedLate` when it lands. Dropping only the
+    // entry would leave an in-flight read free to repopulate the key with data
+    // the write has already superseded.
+    let landed = self.admitted_gen.get(key).unwrap_or(0UL)
+    admitted_gen[key] = if barrier > landed { barrier } else { landed }
   }
-  // `admitted_gen` deliberately survives: the re-read is a *newer* generation,
-  // and any reply older than the one already admitted stays discardable.
-  { ..self, entries, }
+  { ..self, entries, admitted_gen, }
 }
 
 ///|
@@ -184,6 +196,8 @@ pub fn ResourceCache::clear_for_new_epoch(
   self : ResourceCache,
 ) -> ResourceCache {
   {
+    // The one session generation counter lives here; `BindingSession` reads it
+    // rather than keeping a second copy that could drift out of step.
     epoch: self.epoch + 1UL,
     next_query_gen: self.next_query_gen,
     entries: Map([]),

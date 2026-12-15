@@ -4,6 +4,11 @@
 // `ReplayOutcome` and `BeginReplay` are not merely unmirrored -- they are not
 // nameable here. A receipt records the client's own submit, nothing about the
 // server's replay bookkeeping.
+//
+// Everything here is partitioned by `IntentScope`. A receipt, and the halt an
+// undecodable one latches, belong to the identity that observed them: signing in
+// as somebody else must neither expose the previous user's payloads nor inherit
+// their halt, and signing back in must find the unreconciled halt still there.
 
 ///|
 /// One decoded submit result.
@@ -12,6 +17,8 @@ pub struct ReceiptRecord {
   op_name : String
   contract_rev : String
   received_at_seq : UInt64
+  /// The identity this receipt was observed under.
+  scope : IntentScope
   priv decoded_output : @json.Json
 }
 
@@ -19,7 +26,7 @@ pub struct ReceiptRecord {
 /// The decoded output of this submit, as it stood when it was received. It is
 /// never written back into `ResourceCache`.
 pub fn ReceiptRecord::decoded_output(self : ReceiptRecord) -> @json.Json {
-  self.decoded_output
+  deep_copy_json(self.decoded_output)
 }
 
 ///|
@@ -29,33 +36,44 @@ pub struct HaltedReceipt {
   intent_id : UInt64
   op_name : String
   errors : Array[@schema.FieldError]
+  scope : IntentScope
   priv raw_payload : @json.Json
 }
 
 ///|
 /// The payload exactly as received, for the reconciliation view.
 pub fn HaltedReceipt::raw_payload(self : HaltedReceipt) -> @json.Json {
-  self.raw_payload
+  deep_copy_json(self.raw_payload)
 }
 
 ///|
-/// Append-only receipt log, plus a halt latch.
+/// Append-only receipt log, plus one halt latch per identity.
 pub struct ReceiptLedger {
+  /// Monotonic across the whole session and never reset, not even on an
+  /// identity switch, so receipts stay orderable against the drafts they came
+  /// from.
   next_received_at_seq : UInt64
   priv records : Array[ReceiptRecord]
-  priv halted : HaltedReceipt?
+  priv halts : Array[HaltedReceipt]
+  priv archived : Array[HaltedReceipt]
 }
 
 ///|
 pub fn ReceiptLedger::new() -> ReceiptLedger {
-  { next_received_at_seq: 1UL, records: [], halted: None, }
+  { next_received_at_seq: 1UL, records: [], halts: [], archived: [], }
 }
 
 ///|
-pub fn ReceiptLedger::records(self : ReceiptLedger) -> Array[ReceiptRecord] {
+/// Every receipt observed under `scope`.
+pub fn ReceiptLedger::records_for(
+  self : ReceiptLedger,
+  scope : IntentScope,
+) -> Array[ReceiptRecord] {
   let out : Array[ReceiptRecord] = []
   for record in self.records {
-    out.push(record)
+    if record.scope == scope {
+      out.push(record)
+    }
   }
   out
 }
@@ -64,9 +82,10 @@ pub fn ReceiptLedger::records(self : ReceiptLedger) -> Array[ReceiptRecord] {
 pub fn ReceiptLedger::for_intent(
   self : ReceiptLedger,
   intent_id : UInt64,
+  scope~ : IntentScope,
 ) -> ReceiptRecord? {
   for record in self.records {
-    if record.intent_id == intent_id {
+    if record.intent_id == intent_id && record.scope == scope {
       return Some(record)
     }
   }
@@ -74,16 +93,42 @@ pub fn ReceiptLedger::for_intent(
 }
 
 ///|
-/// True once any receipt failed to decode. The halt is session-wide, not
-/// per-form: while it stands no form may submit, because the undecodable record
-/// must be reconciled before more state is put at risk.
-pub fn ReceiptLedger::is_halted(self : ReceiptLedger) -> Bool {
-  self.halted is Some(_)
+/// True once a receipt under `scope` failed to decode. While it stands, that
+/// identity issues no further *writes* -- the undecodable record must be
+/// reconciled before more state is put at risk -- but reads still go through, so
+/// the user can run the reconciliation queries, and another identity is
+/// unaffected.
+pub fn ReceiptLedger::is_halted_for(
+  self : ReceiptLedger,
+  scope : IntentScope,
+) -> Bool {
+  self.halted_for(scope) is Some(_)
 }
 
 ///|
-pub fn ReceiptLedger::halted(self : ReceiptLedger) -> HaltedReceipt? {
-  self.halted
+pub fn ReceiptLedger::halted_for(
+  self : ReceiptLedger,
+  scope : IntentScope,
+) -> HaltedReceipt? {
+  for halt in self.halts {
+    if halt.scope == scope {
+      return Some(halt)
+    }
+  }
+  None
+}
+
+///|
+/// Halts the user has acknowledged. An acknowledged halt stops blocking writes
+/// but its payload is kept for audit, never discarded.
+pub fn ReceiptLedger::archived_halts(
+  self : ReceiptLedger,
+) -> Array[HaltedReceipt] {
+  let out : Array[HaltedReceipt] = []
+  for halt in self.archived {
+    out.push(halt)
+  }
+  out
 }
 
 ///|
@@ -93,6 +138,7 @@ fn ReceiptLedger::record(
   intent_id~ : UInt64,
   op_name~ : String,
   contract_rev~ : String,
+  scope~ : IntentScope,
   decoded_output~ : @json.Json,
 ) -> (ReceiptLedger, ReceiptRecord) {
   let record = {
@@ -100,16 +146,16 @@ fn ReceiptLedger::record(
     op_name,
     contract_rev,
     received_at_seq: self.next_received_at_seq,
-    decoded_output,
+    scope,
+    decoded_output: deep_copy_json(decoded_output),
   }
-  let records = self.records()
+  let records : Array[ReceiptRecord] = []
+  for existing in self.records {
+    records.push(existing)
+  }
   records.push(record)
   (
-    {
-      next_received_at_seq: self.next_received_at_seq + 1UL,
-      records,
-      halted: self.halted,
-    },
+    { ..self, next_received_at_seq: self.next_received_at_seq + 1UL, records, },
     record,
   )
 }
@@ -121,14 +167,47 @@ fn ReceiptLedger::halt_on_decode_failure(
   self : ReceiptLedger,
   intent_id~ : UInt64,
   op_name~ : String,
+  scope~ : IntentScope,
   raw_payload~ : @json.Json,
   errors~ : Array[@schema.FieldError],
 ) -> ReceiptLedger {
-  match self.halted {
-    // The first halt wins: a later failure must not overwrite the record that
-    // reconciliation is already pointed at.
-    Some(_) => self
-    None =>
-      { ..self, halted: Some({ intent_id, op_name, errors, raw_payload, }), }
+  // The first halt of an identity wins: a later failure must not overwrite the
+  // record reconciliation is already pointed at.
+  if self.halted_for(scope) is Some(_) {
+    return self
   }
+  let halts : Array[HaltedReceipt] = []
+  for halt in self.halts {
+    halts.push(halt)
+  }
+  halts.push({
+    intent_id,
+    op_name,
+    errors,
+    scope,
+    raw_payload: deep_copy_json(raw_payload),
+  })
+  { ..self, halts, }
+}
+
+///|
+/// Release the halt latch for `scope` once the user has reconciled it, archiving
+/// the bad receipt so the session can move again without losing the evidence.
+fn ReceiptLedger::acknowledge_halt(
+  self : ReceiptLedger,
+  scope : IntentScope,
+) -> (ReceiptLedger, HaltedReceipt?) {
+  guard self.halted_for(scope) is Some(halt) else { return (self, None) }
+  let halts : Array[HaltedReceipt] = []
+  for existing in self.halts {
+    if existing.scope != scope {
+      halts.push(existing)
+    }
+  }
+  let archived : Array[HaltedReceipt] = []
+  for existing in self.archived {
+    archived.push(existing)
+  }
+  archived.push(halt)
+  ({ ..self, halts, archived, }, Some(halt))
 }

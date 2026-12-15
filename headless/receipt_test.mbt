@@ -34,7 +34,9 @@ test "historical receipt 3 and current resource 2 coexist, and commit only inval
       discarded.key,
     ]),
   )
-  let receipt = next.receipts.for_intent(intent.intent_id).unwrap()
+  let receipt = next.receipts
+    .for_intent(intent.intent_id, scope=next.identity)
+    .unwrap()
   assert_eq(decision, Committed(received_at_seq=receipt.received_at_seq))
   assert_eq(receipt.received_at_seq, 1UL)
   assert_eq(receipt.contract_rev, intent.contract_rev)
@@ -49,7 +51,10 @@ test "historical receipt 3 and current resource 2 coexist, and commit only inval
   assert_eq(resource.revision, Some("2"))
   assert_eq(resource.query_gen, retained.query_gen)
   assert_eq(session.resources.length(), 2)
-  assert_true(session.receipts.for_intent(intent.intent_id) is None)
+  assert_true(
+    session.receipts.for_intent(intent.intent_id, scope=session.identity)
+    is None,
+  )
 }
 
 ///|
@@ -62,21 +67,21 @@ test "historical receipt decode failure latches the first payload and halts subm
   let errors : Array[@schema.FieldError] = [
     { pointer: "/revision", code: "required", message: "missing revision", },
   ]
-  assert_false(session.receipts.is_halted())
+  assert_false(session.receipts.is_halted_for(session.identity))
   let (session, effects) = session.halt_on_receipt_decode_failure(
     intent_id=first.intent_id,
     raw_payload~,
     errors~,
   )
   assert_eq(effects, [Notice(ReceiptDecodeHalted(intent_id=first.intent_id))])
-  assert_true(session.receipts.is_halted())
+  assert_true(session.receipts.is_halted_for(session.identity))
   let (session, _) = session.halt_on_receipt_decode_failure(
     intent_id=second.intent_id,
     raw_payload=Json::string("replacement"),
     errors=[],
   )
-  assert_true(session.receipts.is_halted())
-  let halted = session.receipts.halted().unwrap()
+  assert_true(session.receipts.is_halted_for(session.identity))
+  let halted = session.receipts.halted_for(session.identity).unwrap()
   assert_eq(halted.intent_id, first.intent_id)
   assert_eq(halted.op_name, first.op_name)
   assert_eq(halted.errors, errors)

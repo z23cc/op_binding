@@ -111,6 +111,14 @@ pub fn BindingSession::new(
 }
 
 ///|
+/// The one session generation counter, advanced by `switch_identity` and
+/// `revoke_access`. It is read from `ResourceCache` rather than duplicated, so
+/// the cache and the intents can never disagree about which session they are in.
+pub fn BindingSession::session_epoch(self : BindingSession) -> UInt64 {
+  self.resources.epoch
+}
+
+///|
 pub fn BindingSession::draft(
   self : BindingSession,
   form_instance_id : UInt64,
@@ -209,10 +217,17 @@ pub fn BindingSession::submit(
     return self.block(UnknownForm(form_instance_id~))
   }
   let contract = draft.contract()
-  if self.receipts.halted() is Some(halted) {
+  // A halt stops writes, never reads: the reconciliation queries the user needs
+  // in order to clear the halt must stay available.
+  if !(contract.effect is ReadOnly) &&
+    self.receipts.halted_for(self.identity) is Some(halted) {
     return self.block(ReceiptLedgerHalted(intent_id=halted.intent_id))
   }
-  if self.intents.blocking_intent(form_instance_id~, op_name=contract.op_name)
+  if self.intents.blocking_intent(
+      form_instance_id~,
+      op_name=contract.op_name,
+      scope=self.identity,
+    )
     is Some(pending) {
     return self.block(ReconcileLockHeld(intent_id=pending.intent_id))
   }
@@ -222,22 +237,14 @@ pub fn BindingSession::submit(
   if draft.composing_pointers() is [pointer, ..] {
     return self.block(ComposingInProgress(pointer~))
   }
-  let raw = match draft.to_input_json() {
+  if contract.revision_pointer is Some(pointer) &&
+    draft.base_revision is None &&
+    contract.is_required(pointer) {
+    return self.block(RevisionBaselineMissing(pointer~))
+  }
+  let staged = match draft.staged_input_json() {
     Err(errors) => return self.block(NormalizationFailed(errors))
     Ok(json) => json
-  }
-  let staged = match contract.revision_pointer {
-    None => raw
-    Some(pointer) =>
-      match draft.base_revision {
-        Some(revision) => set_at_pointer(raw, pointer, Json::string(revision))
-        None =>
-          if contract.is_required(pointer) {
-            return self.block(RevisionBaselineMissing(pointer~))
-          } else {
-            raw
-          }
-      }
   }
   for pointer in contract.required_pointers() {
     // Only top-level pointers are pre-checked. Anything nested -- a required
@@ -267,6 +274,7 @@ pub fn BindingSession::submit(
     canonical_json=canonical,
     base_revision=draft.base_revision,
     submitted_edit_gen=draft.edit_gen,
+    epoch=self.session_epoch(),
     replay_key~,
   )
   (
@@ -299,11 +307,28 @@ pub fn BindingSession::settle(
   // addressed to a superseded identity settles nothing -- and in particular
   // does not clear the caches the new identity has since filled.
   guard intent.scope == self.identity else {
-    return (self, StaleIntent(intent_id~), [Notice(AccessRevoked)])
+    return (
+      self,
+      StaleIntent(intent_id~),
+      [Notice(StaleResponseDiscarded(op_name=intent.op_name))],
+    )
   }
-  // Only an intent that still owns its key may be settled; a duplicate reply
-  // for an already-settled write must not record a second receipt.
-  guard intent.is_pending() else { return (self, StaleIntent(intent_id~), []) }
+  // A reply stamped with an older session generation belongs to a session that
+  // has since been torn down by a switch or a revocation; it settles nothing and
+  // clears nothing.
+  guard intent.epoch == self.session_epoch() else {
+    return (
+      self,
+      StaleIntent(intent_id~),
+      [Notice(StaleResponseDiscarded(op_name=intent.op_name))],
+    )
+  }
+  // Only a live attempt may be settled: a duplicate reply for a settled write
+  // must not record a second receipt, and a late `in_flight` must not revive an
+  // intent that is already frozen for reconciliation.
+  guard intent.status is (Prepared | InFlight) else {
+    return (self, StaleIntent(intent_id~), [])
+  }
   match signal {
     Succeeded(output~, revision~, invalidates~) =>
       self.commit(intent, output, revision, invalidates)
@@ -312,12 +337,7 @@ pub fn BindingSession::settle(
     OutputDecodeFailed(errors~) =>
       if intent.is_read() {
         (
-          self.with_intents(
-            self.intents.set_status(
-              intent_id,
-              Refused(code="internal.output_contract"),
-            ),
-          ),
+          self.step(intent_id, Refusal(code="internal.output_contract")),
           FieldErrors(errors),
           [],
         )
@@ -327,12 +347,7 @@ pub fn BindingSession::settle(
     ResponseLost =>
       if intent.is_read() {
         (
-          self.with_intents(
-            self.intents.set_status(
-              intent_id,
-              Refused(code="transport.response_lost"),
-            ),
-          ),
+          self.step(intent_id, Refusal(code="transport.response_lost")),
           Rejected(code="transport.response_lost"),
           [],
         )
@@ -352,30 +367,52 @@ fn BindingSession::settle_fault(
   server_snapshot : ServerSnapshot?,
 ) -> (BindingSession, SettleDecision, Array[Effect]) {
   let intent_id = intent.intent_id
+  // Highest priority, ahead of `in_flight` and ahead of 401/403: once a write's
+  // outcome is unknown it stays frozen on its own key. A revocation arriving
+  // here still clears the caches, but it may not unlock the intent to `Refused`
+  // and nothing may auto-replay it -- either would open the door to a
+  // fresh-key double write.
+  if !intent.is_read() &&
+    (fault.write_outcome is Unknown || intent.outcome_uncertain) {
+    let reason = if fault.write_outcome is Unknown {
+      OutcomeUnknown(code=fault.code)
+    } else {
+      OutcomeUnknown(code="idempotency.outcome_unknown")
+    }
+    let ops = if fault.suggested_ops.length() > 0 {
+      fault.suggested_ops
+    } else {
+      intent.reconcile_ops
+    }
+    let (session, decision, frozen_effects) = self.freeze_for_reconcile_with_ops(
+      intent, reason, ops,
+    )
+    if fault.category is (Unauthorized | Forbidden) {
+      let (revoked, _, revoke_effects) = session.revoke_access()
+      return (revoked, decision, revoke_effects + frozen_effects)
+    }
+    return (session, decision, frozen_effects)
+  }
   // Still processing: the same key may be retried, bounded, while the identity
   // and the frozen arguments are unchanged by construction.
   if fault.code == "idempotency.in_flight" {
     if intent.attempts >= self.config.max_in_flight_retries {
+      let ops = if fault.suggested_ops.length() > 0 {
+        fault.suggested_ops
+      } else {
+        intent.reconcile_ops
+      }
       return (
-        self.with_intents(
-          self.intents.set_status(
-            intent_id,
-            PendingReconcile(reason=OutcomeUnknown(code=fault.code)),
-          ),
+        self.step(
+          intent_id,
+          OutcomeUncertain(reason=OutcomeUnknown(code=fault.code)),
         ),
         RetryBudgetExhausted(intent_id~),
-        [
-          Notice(
-            ReconcilePending(
-              op_name=intent.op_name,
-              reconcile_ops=fault.suggested_ops,
-            ),
-          ),
-        ],
+        [Notice(ReconcilePending(op_name=intent.op_name, reconcile_ops=ops))],
       )
     }
     return (
-      self.with_intents(self.intents.count_attempt(intent_id)),
+      self.step(intent_id, Replay(epoch=self.session_epoch())),
       RetrySameKey(intent_id~, after_ms=fault.retry_after_ms),
       [ReplayIntent(intent_id~, after_ms=fault.retry_after_ms)],
     )
@@ -384,38 +421,22 @@ fn BindingSession::settle_fault(
   // between restoring the original submit and starting a brand new intent.
   if fault.code == "idempotency.digest_mismatch" {
     return (
-      self.with_intents(self.intents.set_status(intent_id, KeyCollided)),
+      self.step(intent_id, KeyCollision),
       KeyBoundToOtherArguments(intent_id~),
       [Notice(KeyBoundToOtherArguments(op_name=intent.op_name))],
     )
   }
   if fault.category is (Unauthorized | Forbidden) {
-    // A 401 / 403 is a definitive "this write did not happen". Settling the
-    // intent releases the pending-item lock, so the form works again once the
-    // user re-authenticates instead of staying frozen for good.
-    let session = self.with_intents(
-      self.intents.set_status(intent_id, Refused(code=fault.code)),
-    )
+    // For a write whose outcome is *known* -- and the uncertain case returned
+    // above -- a 401 / 403 says it did not happen, so settling the intent
+    // releases the pending-item lock and the form works again after a re-login.
+    let session = self.step(intent_id, Refusal(code=fault.code))
     return session.revoke_access()
   }
-  // `outcome_unknown`, `settle_failed`, and a write-path `output_contract`
-  // violation all arrive as `write_outcome == "unknown"`.
-  if fault.write_outcome is Unknown {
-    return self.freeze_for_reconcile_with_ops(
-      intent,
-      OutcomeUnknown(code=fault.code),
-      if fault.suggested_ops.length() > 0 {
-        fault.suggested_ops
-      } else {
-        self.reconcile_ops_of(intent)
-      },
-    )
-  }
-  if self.contract_of(intent) is Some(contract) &&
-    contract.is_conflict_code(fault.code) {
-    let session = self.with_intents(
-      self.intents.set_status(intent_id, ConflictRefused),
-    )
+  // The conflict codes are read off the frozen intent, not off a live draft, so
+  // closing the form mid-flight cannot change how its reply is classified.
+  if intent.is_conflict_code(fault.code) {
+    let session = self.step(intent_id, ConflictRefusal)
     let snapshot = server_snapshot.unwrap_or(
       ServerSnapshot::new(values=Map([])),
     )
@@ -435,21 +456,28 @@ fn BindingSession::settle_fault(
   }
   if fault.field_errors.length() > 0 {
     let effects : Array[Effect] = [Notice(ValidationFailed(fault.field_errors))]
-    for error in fault.field_errors {
-      effects.push(FocusField(pointer=error.pointer))
+    // Moving focus mid-composition would tear down the candidate window, and a
+    // pointer that addresses nothing has no control to move to. The errors are
+    // still reported either way.
+    let composing = match self.drafts.get(intent.form_instance_id) {
+      Some(draft) => draft.is_composing()
+      None => false
+    }
+    if !composing {
+      for error in fault.field_errors {
+        if is_pointer(error.pointer) {
+          effects.push(FocusField(pointer=error.pointer))
+        }
+      }
     }
     return (
-      self.with_intents(
-        self.intents.set_status(intent.intent_id, Refused(code=fault.code)),
-      ),
+      self.step(intent_id, Refusal(code=fault.code)),
       FieldErrors(fault.field_errors),
       effects,
     )
   }
   (
-    self.with_intents(
-      self.intents.set_status(intent_id, Refused(code=fault.code)),
-    ),
+    self.step(intent_id, Refusal(code=fault.code)),
     Rejected(code=fault.code),
     [],
   )
@@ -467,6 +495,7 @@ fn BindingSession::commit(
     intent_id=intent.intent_id,
     op_name=intent.op_name,
     contract_rev=intent.contract_rev,
+    scope=intent.scope,
     decoded_output=output,
   )
   // The receipt is never written into `ResourceCache`; the stale keys are
@@ -477,7 +506,7 @@ fn BindingSession::commit(
     ..self,
     receipts,
     resources,
-    intents: self.intents.set_status(intent.intent_id, Succeeded),
+    intents: self.intents.apply_event(intent.intent_id, Committed),
   }
   let session = match session.drafts.get(intent.form_instance_id) {
     None => session
@@ -495,6 +524,7 @@ fn BindingSession::commit(
               Some(_) => revision
               None => draft.base_revision
             },
+            received_at_seq=record.received_at_seq,
           ),
         )
       } else {
@@ -514,11 +544,7 @@ fn BindingSession::freeze_for_reconcile(
   intent : FrozenIntent,
   reason : ReconcileReason,
 ) -> (BindingSession, SettleDecision, Array[Effect]) {
-  self.freeze_for_reconcile_with_ops(
-    intent,
-    reason,
-    self.reconcile_ops_of(intent),
-  )
+  self.freeze_for_reconcile_with_ops(intent, reason, intent.reconcile_ops)
 }
 
 ///|
@@ -529,42 +555,19 @@ fn BindingSession::freeze_for_reconcile_with_ops(
   reconcile_ops : Array[String],
 ) -> (BindingSession, SettleDecision, Array[Effect]) {
   (
-    self.with_intents(
-      self.intents.set_status(intent.intent_id, PendingReconcile(reason~)),
-    ),
+    self.step(intent.intent_id, OutcomeUncertain(reason~)),
     FrozenForReconcile(intent_id=intent.intent_id, reconcile_ops~),
     [Notice(ReconcilePending(op_name=intent.op_name, reconcile_ops~))],
   )
 }
 
 ///|
-fn BindingSession::reconcile_ops_of(
+fn BindingSession::step(
   self : BindingSession,
-  intent : FrozenIntent,
-) -> Array[String] {
-  match self.contract_of(intent) {
-    Some(contract) => contract.reconcile_ops
-    None => []
-  }
-}
-
-///|
-fn BindingSession::contract_of(
-  self : BindingSession,
-  intent : FrozenIntent,
-) -> OpContract? {
-  match self.drafts.get(intent.form_instance_id) {
-    Some(draft) => Some(draft.contract())
-    None => None
-  }
-}
-
-///|
-fn BindingSession::with_intents(
-  self : BindingSession,
-  intents : IntentLedger,
+  intent_id : UInt64,
+  event : IntentEvent,
 ) -> BindingSession {
-  { ..self, intents, }
+  { ..self, intents: self.intents.apply_event(intent_id, event), }
 }
 
 ///|
@@ -581,22 +584,29 @@ pub fn BindingSession::resolve(
   guard intent.status is (PendingReconcile(_) | KeyCollided) else {
     return (self, [Notice(StaleReconcileIgnored(intent_id~))])
   }
+  // Every exit, not just the replay, is scoped: a key is never reused across
+  // identities, and another identity must not be able to close out or abandon
+  // this one's items.
+  guard intent.scope == self.identity else {
+    return (self, [Notice(StaleReconcileIgnored(intent_id~))])
+  }
   match action {
-    // Replaying must stay inside the scope that minted the key: a key is never
-    // reused across identities.
     ReplaySameKey =>
-      if intent.scope != self.identity {
-        (self, [Notice(AccessRevoked)])
+      // An undecodable receipt means the client cannot read what the server
+      // already told it; resending on top of that is exactly the double write
+      // the halt exists to prevent.
+      if self.receipts.is_halted_for(self.identity) {
+        (self, [Notice(StaleReconcileIgnored(intent_id~))])
       } else {
         (
-          self.with_intents(self.intents.count_attempt(intent_id)),
+          // Re-stamped to the current generation: this is a fresh attempt sent
+          // now, so its reply must be settleable rather than rejected as stale.
+          self.step(intent_id, Replay(epoch=self.session_epoch())),
           [ReplayIntent(intent_id~, after_ms=None)],
         )
       }
-    MarkReconciled =>
-      (self.with_intents(self.intents.set_status(intent_id, Succeeded)), [])
-    Abandon =>
-      (self.with_intents(self.intents.set_status(intent_id, Abandoned)), [])
+    MarkReconciled => (self.step(intent_id, UserMarkReconciled), [])
+    Abandon => (self.step(intent_id, UserAbandon), [])
   }
 }
 
@@ -616,16 +626,29 @@ pub fn BindingSession::halt_on_receipt_decode_failure(
   let receipts = self.receipts.halt_on_decode_failure(
     intent_id~,
     op_name~,
+    scope=self.identity,
     raw_payload~,
     errors~,
   )
-  // The first halt wins, so the notice must name the record reconciliation is
-  // actually pointed at -- not this call's intent, whose payload was dropped.
-  let halted_id = match receipts.halted() {
+  // An undecodable receipt leaves this write's outcome unknown, so the intent
+  // itself is frozen for reconciliation rather than left floating with a key no
+  // exit reaches.
+  let session = {
+    ..self,
+    receipts,
+    intents: self.intents.apply_event(
+      intent_id,
+      OutcomeUncertain(reason=OutputUndecodable),
+    ),
+  }
+  // The first halt of an identity wins, so the notice must name the record
+  // reconciliation is pointed at -- not this call's intent, whose payload was
+  // dropped on the floor.
+  let halted_id = match receipts.halted_for(self.identity) {
     Some(halt) => halt.intent_id
     None => intent_id
   }
-  ({ ..self, receipts, }, [Notice(ReceiptDecodeHalted(intent_id=halted_id))])
+  (session, [Notice(ReceiptDecodeHalted(intent_id=halted_id))])
 }
 
 ///|
@@ -649,6 +672,17 @@ pub fn BindingSession::apply_query_response(
   value~ : @json.Json,
   revision? : String,
 ) -> (BindingSession, QueryAdmission, Array[Effect]) {
+  // A ticket cut for another identity never lands, whatever its generation says:
+  // the cache is partitioned per identity and must stay that way.
+  if ticket.key.service_origin != self.identity.service_origin ||
+    ticket.key.tenant != self.identity.tenant ||
+    ticket.key.subject != self.identity.subject {
+    return (
+      self,
+      DiscardedStaleEpoch,
+      [Notice(StaleResponseDiscarded(op_name=ticket.key.op_name))],
+    )
+  }
   let (resources, admission) = self.resources.admit(ticket, value~, revision?)
   let effects : Array[Effect] = match admission {
     Accepted => []
@@ -668,8 +702,21 @@ pub fn BindingSession::switch_identity(
   if identity == self.identity {
     return (self, [])
   }
+  // Sweep the outgoing identity's live intents before leaving. Without this an
+  // intent stranded in `Prepared` could neither be settled (its generation is
+  // gone) nor resolved (it is not frozen), and would lock that form for good if
+  // the user ever signed back in.
+  let (intents, _) = self.intents.quiesce_scope(
+    scope=self.identity,
+    reason=ScopeClosed,
+  )
   (
-    { ..self, identity, resources: self.resources.clear_for_new_epoch(), },
+    {
+      ..self,
+      identity,
+      intents,
+      resources: self.resources.clear_for_new_epoch(),
+    },
     [CancelInFlight, ClearResources, Notice(AccessRevoked)],
   )
 }
@@ -679,11 +726,36 @@ pub fn BindingSession::switch_identity(
 pub fn BindingSession::revoke_access(
   self : BindingSession,
 ) -> (BindingSession, SettleDecision, Array[Effect]) {
+  // Everything this identity still had on the wire is now unaccountable: reads
+  // are closed out, writes keep their keys and gain a reconciliation exit. None
+  // may be left in `Prepared`, which no exit reaches.
+  let (intents, _) = self.intents.quiesce_scope(
+    scope=self.identity,
+    reason=ScopeClosed,
+  )
   (
-    { ..self, resources: self.resources.clear_for_new_epoch(), },
+    { ..self, intents, resources: self.resources.clear_for_new_epoch(), },
     AccessRevoked,
     [CancelInFlight, ClearResources, Notice(AccessRevoked)],
   )
+}
+
+///|
+/// Clear the receipt halt for the current identity once the user has reconciled
+/// the undecodable record. The record is archived, not dropped, and writes may
+/// flow again -- without this the session would be locked for good.
+pub fn BindingSession::acknowledge_receipt_halt(
+  self : BindingSession,
+) -> (BindingSession, Array[Effect]) {
+  let (receipts, halt) = self.receipts.acknowledge_halt(self.identity)
+  match halt {
+    None => (self, [])
+    Some(record) =>
+      (
+        { ..self, receipts, },
+        [Notice(ReceiptHaltAcknowledged(intent_id=record.intent_id))],
+      )
+  }
 }
 
 ///|
