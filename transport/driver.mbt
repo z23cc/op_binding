@@ -184,7 +184,7 @@ pub fn BindingDriver::switch_identity(
   let (session, effects) = self.session.switch_identity(identity)
   self.session = session
   self.credentials = credentials
-  self.dispatch(effects, now_ms)
+  self.dispatch(effects, now_ms, focus_form=None)
 }
 
 ///|
@@ -195,7 +195,7 @@ pub fn BindingDriver::revoke_access(
 ) -> (@headless.SettleDecision, Array[DriverEvent]) {
   let (session, decision, effects) = self.session.revoke_access()
   self.session = session
-  (decision, self.dispatch(effects, now_ms))
+  (decision, self.dispatch(effects, now_ms, focus_form=None))
 }
 
 ///|
@@ -248,7 +248,7 @@ pub fn BindingDriver::submit(
 ) -> (@headless.SubmitOutcome, Array[DriverEvent]) {
   let (session, outcome, effects) = self.session.submit(form_instance_id)
   self.session = session
-  (outcome, self.dispatch(effects, now_ms))
+  (outcome, self.dispatch(effects, now_ms, focus_form=None))
 }
 
 ///|
@@ -262,7 +262,7 @@ pub fn BindingDriver::resolve(
 ) -> Array[DriverEvent] {
   let (session, effects) = self.session.resolve(intent_id, action)
   self.session = session
-  self.dispatch(effects, now_ms)
+  self.dispatch(effects, now_ms, focus_form=None)
 }
 
 ///|
@@ -421,7 +421,7 @@ fn BindingDriver::land_read(
           // reported and ignored.
           let (session, _, effects) = self.session.revoke_access()
           self.session = session
-          for event in self.dispatch(effects, now_ms) {
+          for event in self.dispatch(effects, now_ms, focus_form=None) {
             events.push(event)
           }
         }
@@ -492,13 +492,15 @@ fn BindingDriver::land_read(
 ///|
 /// Turn the session's effects into requests, and forward the rest.
 ///
-/// `focus_form` is the form whose intent produced these effects, and is set
-/// only on the two settle paths -- the single place `FocusField` can be raised.
+/// `focus_form` is the form whose intent produced these effects. It has no
+/// default on purpose: `FocusField` is raised only from `BindingSession::settle`
+/// -- today the two sites below that call it -- and a defaulted parameter is how
+/// a third one would come to drop every focus request in silence.
 fn BindingDriver::dispatch(
   self : BindingDriver,
   effects : Array[@headless.Effect],
   now_ms : UInt64,
-  focus_form~ : UInt64? = None,
+  focus_form~ : UInt64?,
 ) -> Array[DriverEvent] {
   let out : Array[DriverEvent] = []
   for effect in effects {
