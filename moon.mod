@@ -2,6 +2,10 @@ name = "z23cc/op_binding"
 
 version = "0.1.0"
 
+readme = "README.mbt.md"
+
+repository = "https://github.com/z23cc/op_binding"
+
 license = "Apache-2.0"
 
 preferred_target = "native"
