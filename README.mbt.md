@@ -83,7 +83,15 @@ if @ob.submit_blocks(plans).is_empty() {
 let events = driver.pump(transport)
 ```
 
-For native macOS executables, import `"z23cc/op_binding/transport/macos" @ob_macos` and pass `@ob_macos.ClientPool::new(capacity=4, base_url="http://127.0.0.1:8080")` into `driver.pump(pool)` (link `-lcurl`).
+For native macOS executables, import `"z23cc/op_binding/transport/macos" @ob_macos` and pass `@ob_macos.ClientPool::new(capacity=4, base_url="http://127.0.0.1:8080")` into `driver.pump(pool)` (link `-lcurl`). See [`examples/macos_issues`](examples/macos_issues) for a complete windowed macOS collaborative desktop workbench talking to a live WebBit `examples/issues` HTTP + MCP server:
+
+```sh
+# Launch the interactive macOS window (starts a live WebBit Issues server automatically)
+bash examples/macos_issues/run.sh
+
+# Or run the deterministic E2E smoke test against the live server
+bash examples/macos_issues/run.sh --smoke
+```
 
 For Wasm-GC browser apps, import `"z23cc/op_binding/transport/web" @ob_web`, create `@ob_web.WebPool::new(capacity=4, base_url=origin)`, export the seven `connectHttpGroup` functions (`request_count`, `request_ticket`, `request_method`, `request_url`, `request_headers`, `request_body`, `receive`), and wire NativeBit's `connectHttpGroup(context, 4)` in JS. See [`examples/web_preview`](examples/web_preview) for a complete runnable browser preview:
 

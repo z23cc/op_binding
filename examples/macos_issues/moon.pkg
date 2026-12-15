@@ -1,0 +1,24 @@
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+  "z23cc/nativebit/element",
+  "z23cc/nativebit/engine",
+  "z23cc/nativebit/base",
+  "z23cc/nativebit/platform/macos" @macos,
+  "z23cc/op_binding" @ob,
+  "z23cc/op_binding/transport/macos" @ob_macos,
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")
+
+options(
+  link: {
+    "native": {
+      "cc-link-flags": "-Wl,-dead_strip ../nativebit/_build/macos/libnb_host_macos.a -lcurl -framework Foundation -framework AppKit -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers",
+    },
+  },
+)

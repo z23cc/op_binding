@@ -83,7 +83,15 @@ if @ob.submit_blocks(plans).is_empty() {
 let events = driver.pump(transport)
 ```
 
-在 macOS 原生可执行文件中，导入 `"z23cc/op_binding/transport/macos" @ob_macos`，构造 `@ob_macos.ClientPool::new(capacity=4, base_url="http://127.0.0.1:8080")` 传入 `driver.pump(pool)` 即可（链接参数需带 `-lcurl`）。
+在 macOS 原生可执行文件中，导入 `"z23cc/op_binding/transport/macos" @ob_macos`，构造 `@ob_macos.ClientPool::new(capacity=4, base_url="http://127.0.0.1:8080")` 传入 `driver.pump(pool)` 即可（链接参数需带 `-lcurl`）。完整可开窗口运行的 macOS 原生协作桌面应用（直连真实 WebBit `examples/issues` HTTP + MCP 服务）见 [`examples/macos_issues`](examples/macos_issues)：
+
+```sh
+# 启动真实 macOS 原生窗口（自动拉起本地 WebBit Issues 服务）
+bash examples/macos_issues/run.sh
+
+# 或运行直连真实服务端的确定性端到端冒烟验证
+bash examples/macos_issues/run.sh --smoke
+```
 
 在 Wasm-GC 浏览器应用中，导入 `"z23cc/op_binding/transport/web" @ob_web`，构造 `@ob_web.WebPool::new(capacity=4, base_url=origin)`，导出 7 个 `connectHttpGroup` 接口（`request_count`、`request_ticket`、`request_method`、`request_url`、`request_headers`、`request_body`、`receive`）并在 JS 中接入 NativeBit 的 `connectHttpGroup(context, 4)`。完整可运行预览见 [`examples/web_preview`](examples/web_preview)：
 
