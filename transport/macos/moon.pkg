@@ -5,3 +5,13 @@ import {
 }
 
 supported_targets = "-all+native"
+
+// `platform/macos/http_client` ships a `native-stub` that calls libcurl, so
+// anything linking this adapter -- a test driver included -- needs the library.
+// Declaring it here rather than in every consumer is what lets this package
+// carry its own tests at all.
+pkgtype(kind: "library")
+
+options(
+  link: { "native": { "cc-link-flags": "-lcurl" } },
+)
