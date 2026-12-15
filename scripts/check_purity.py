@@ -20,6 +20,11 @@
 6. `transport/macos` is the only target-restricted package, and the root facade
    does not import it: everything the facade re-exports must build on `native`,
    `js` and `wasm-gc`, or a portable host could not import it at all.
+7. No package imports a layer above itself, in any import block -- `for "test"`
+   and `for "wbtest"` included. A white-box test that reaches upward is the one
+   way rule 3 can be satisfied in letter and broken in fact: `headless` importing
+   `op_binding/view` would drag NativeBit into the headless test build without
+   a single banned name appearing in `headless/moon.pkg`.
 """
 
 import pathlib
@@ -67,6 +72,20 @@ BANNED_IN_TRANSPORT = (
 )
 
 PLATFORM_HTTP = "z23cc/nativebit/platform/macos/http_client"
+
+SELF_MODULE = "z23cc/op_binding"
+
+# What each layer is allowed to import from this module, in every import block.
+# Most specific directory wins. A layer absent from this table -- the root
+# facade -- may import anything beneath it.
+LAYER_IMPORTS_BELOW: tuple[tuple[pathlib.Path, tuple[str, ...]], ...] = (
+    (TRANSPORT_MACOS, (f"{SELF_MODULE}/headless", f"{SELF_MODULE}/transport")),
+    (HEADLESS, ()),
+    (VIEW, (f"{SELF_MODULE}/headless",)),
+    (TRANSPORT, (f"{SELF_MODULE}/headless",)),
+)
+
+QUOTED = re.compile(r'"([^"]+)"')
 
 ALLOWED_MODULE_IMPORTS = ("z23cc/webbit", "z23cc/nativebit")
 
@@ -156,6 +175,28 @@ def check_manifests(failures: list[str]) -> None:
             failures.append(
                 f"{rel}: only transport/macos may import {PLATFORM_HTTP!r}"
             )
+        check_layering(path, rel, body, failures)
+
+
+def check_layering(
+    path: pathlib.Path,
+    rel: pathlib.Path,
+    body: str,
+    failures: list[str],
+) -> None:
+    """No package imports a layer above itself, test blocks included."""
+    for layer, allowed in LAYER_IMPORTS_BELOW:
+        if not path.is_relative_to(layer):
+            continue
+        for name in QUOTED.findall(body):
+            if name != SELF_MODULE and not name.startswith(f"{SELF_MODULE}/"):
+                continue
+            if name not in allowed:
+                failures.append(
+                    f"{rel}: {layer.relative_to(ROOT)} must not import {name!r}"
+                    " -- it sits at or above this layer"
+                )
+        return
 
 
 def check_target_restrictions(failures: list[str]) -> None:
@@ -242,7 +283,8 @@ def main() -> int:
         "op_binding purity check passed: "
         f"{len(manifest_files())} manifests clean, headless core free of "
         "core/html/mcp/nativebit, view free of transport, portable transport "
-        "free of UI, macOS adapter the only native-only package, zero extern FFI."
+        "free of UI, no package importing a layer above itself, macOS adapter "
+        "the only native-only package, zero extern FFI."
     )
     return 0
 

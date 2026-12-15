@@ -53,6 +53,7 @@ pub fn Credentials::with_header(Self, name~ : String, value~ : String) -> Self
 
 pub(all) enum DriverEvent {
   Raised(effect~ : @headless.Effect)
+  FocusRequested(form_instance_id~ : UInt64, pointer~ : String)
   Settled(intent_id~ : UInt64, decision~ : @headless.SettleDecision, fault~ : @spec.Fault?)
   Queried(ticket~ : @headless.QueryTicket, admission~ : @headless.QueryAdmission)
   RefreshSkipped(form_instance_id~ : UInt64, reason~ : String)

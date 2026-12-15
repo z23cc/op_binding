@@ -382,7 +382,6 @@ test "composition survives an accepted background refresh until commit or cancel
       .sync_from_draft(draft=unrelated_draft)
       .sync_from_draft(draft~)
     assert_eq(state.text_model(pointer).unwrap().edit.edit, marked)
-    let state = state.apply_effects(binding_effects(refresh_events), plans~)
     assert_eq(state.focus_request(), None)
     rt.dispatch_msg(Redraw(state, draft))
     ignore(rt.frame([], 2UL, shaper, _ => Accepted))
@@ -390,7 +389,9 @@ test "composition survives an accepted background refresh until commit or cancel
     assert_true(ax.focused_idx >= 0)
     assert_eq(ax.nodes[ax.focused_idx].packed_id, title_id)
     assert_eq(ax.nodes[ax.focused_idx].value, marked.text)
-    let state = state.apply_effects([FocusField(pointer~)], plans~)
+    // Even correctly addressed, a focus request is refused while the control
+    // holds an open composition.
+    let state = state.request_focus(pointer, plans~)
     assert_eq(state.focus_request(), None)
 
     let ended = if commit {

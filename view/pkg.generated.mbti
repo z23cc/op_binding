@@ -116,12 +116,12 @@ pub struct FormViewState {
   // private fields
 }
 pub fn FormViewState::apply(Self, FieldEvent, draft~ : @headless.DraftState) -> (Self, Array[@headless.DraftEvent])
-pub fn FormViewState::apply_effects(Self, Array[@headless.Effect], plans~ : Array[FieldPlan]) -> Self
 pub fn FormViewState::choice_values(Self, String) -> Array[String]
 pub fn FormViewState::clear_focus_request(Self) -> Self
 pub fn FormViewState::focus_request(Self) -> String?
 pub fn FormViewState::is_composing(Self, String) -> Bool
 pub fn FormViewState::new(form_instance_id~ : UInt64, draft~ : @headless.DraftState, plans~ : Array[FieldPlan]) -> Self
+pub fn FormViewState::request_focus(Self, String, plans~ : Array[FieldPlan]) -> Self
 pub fn FormViewState::select_model(Self, String) -> @base.SelectModel
 pub fn FormViewState::sync_from_draft(Self, draft~ : @headless.DraftState) -> Self
 pub fn FormViewState::text_model(Self, String) -> @base.TextInputModel?

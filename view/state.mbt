@@ -133,31 +133,30 @@ pub fn FormViewState::clear_focus_request(
 }
 
 ///|
-/// Consume the state machine's effects. Only `FocusField` is the view's
-/// business, and only for a control that is drawn and not composing: moving
-/// focus mid-composition tears down the candidate window.
+/// Move focus onto a refused field.
 ///
-/// A late or cross-identity reply never produces `FocusField` -- the session
-/// answers it with `StaleResponseDiscarded` -- so a stale response cannot reach
-/// this path at all.
-pub fn FormViewState::apply_effects(
+/// The caller is responsible for the address: a focus request names a form and
+/// a pointer, and only the form it names may act on it. The driver's
+/// `FocusRequested` carries both, so a host forwards one here only when its
+/// `form_instance_id` is this state's.
+///
+/// Refused here: a pointer this form does not draw, and one whose control holds
+/// an open composition -- moving focus mid-composition tears down the candidate
+/// window. A request already standing wins, since the first refused field is
+/// the one to correct.
+pub fn FormViewState::request_focus(
   self : FormViewState,
-  effects : Array[@headless.Effect],
+  pointer : String,
   plans~ : Array[FieldPlan],
 ) -> FormViewState {
-  let mut target : String? = self.focus_request
-  for effect in effects {
-    guard effect is FocusField(pointer~) else { continue }
-    guard target is None else { continue }
-    guard !self.is_composing(pointer) else { continue }
-    for plan in plans {
-      if plan.pointer == pointer && plan.rendered {
-        target = Some(pointer)
-        break
-      }
+  guard self.focus_request is None else { return self.copy() }
+  guard !self.is_composing(pointer) else { return self.copy() }
+  for plan in plans {
+    if plan.pointer == pointer && plan.rendered {
+      return { ..self.copy(), focus_request: Some(pointer), }
     }
   }
-  { ..self.copy(), focus_request: target, }
+  self.copy()
 }
 
 ///|

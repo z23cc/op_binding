@@ -11,10 +11,19 @@
 ///|
 /// What the driver did, and what the host still owes.
 pub(all) enum DriverEvent {
-  /// Raised by the state machine. `FocusField` and `Notice` are the view's;
-  /// `RefetchResources` needs the host, which alone knows which forms a
-  /// resource key is bound to.
+  /// Raised by the state machine. `Notice` is the view's; `RefetchResources`
+  /// needs the host, which alone knows which forms a resource key is bound to.
+  /// `FocusField` never arrives this way -- see `FocusRequested`.
   Raised(effect~ : @headless.Effect)
+  /// A refused field should take focus, in the form that submitted it.
+  ///
+  /// The state machine's `FocusField` carries a pointer and no form: the same
+  /// pointer names a different control in every open form, and names nothing at
+  /// all once the form that submitted the intent is closed. The driver knows
+  /// the submitting form at both settle sites, so it addresses the request here
+  /// and drops it when that form is gone -- a replacement form is a different
+  /// form, and the server's refusal said nothing about it.
+  FocusRequested(form_instance_id~ : UInt64, pointer~ : String)
   /// One submitted intent settled. The fault is carried through because a
   /// server may address a single field with `Fault.pointer` alone and no
   /// `field_errors`: the session reports that as a plain refusal, so without
@@ -367,9 +376,15 @@ fn BindingDriver::settle_write(
     Faulted(fault~, ..) => Some(fault)
     _ => None
   }
+  // Read before settling: a settled intent may leave the ledger, taking the
+  // only record of which form submitted it with it.
+  let focus_form = match self.session.intents.get(intent_id) {
+    Some(intent) => Some(intent.form_instance_id)
+    None => None
+  }
   let (session, decision, effects) = self.session.settle(intent_id, signal)
   self.session = session
-  let events = self.dispatch(effects, now_ms)
+  let events = self.dispatch(effects, now_ms, focus_form~)
   events.push(Settled(intent_id~, decision~, fault~))
   events
 }
@@ -476,14 +491,24 @@ fn BindingDriver::land_read(
 
 ///|
 /// Turn the session's effects into requests, and forward the rest.
+///
+/// `focus_form` is the form whose intent produced these effects, and is set
+/// only on the two settle paths -- the single place `FocusField` can be raised.
 fn BindingDriver::dispatch(
   self : BindingDriver,
   effects : Array[@headless.Effect],
   now_ms : UInt64,
+  focus_form~ : UInt64? = None,
 ) -> Array[DriverEvent] {
   let out : Array[DriverEvent] = []
   for effect in effects {
     match effect {
+      FocusField(pointer~) =>
+        // Addressed, or dropped. Forwarding it unaddressed is what let a
+        // refusal for a submitted-then-closed form focus its replacement.
+        if focus_form is Some(form) && self.session.draft(form) is Some(_) {
+          out.push(FocusRequested(form_instance_id=form, pointer~))
+        }
       SendIntent(intent_id~) =>
         for event in self.start_write(intent_id, now_ms, 0UL) {
           out.push(event)
@@ -505,7 +530,7 @@ fn BindingDriver::dispatch(
       }
       // `RefetchResources` names keys, not forms. Only the host knows which open
       // drafts observe a key, so it is forwarded rather than guessed at.
-      ClearResources | RefetchResources(_) | FocusField(_) | Notice(_) =>
+      ClearResources | RefetchResources(_) | Notice(_) =>
         out.push(Raised(effect~))
     }
   }
@@ -533,7 +558,11 @@ fn BindingDriver::start_write(
         Faulted(fault~, server_snapshot=None),
       )
       self.session = session
-      let events = self.dispatch(effects, now_ms)
+      let events = self.dispatch(
+        effects,
+        now_ms,
+        focus_form=Some(intent.form_instance_id),
+      )
       events.push(Settled(intent_id~, decision~, fault=Some(fault)))
       events
     }
