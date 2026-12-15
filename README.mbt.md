@@ -33,11 +33,12 @@ It lets native desktop applications bind typed WebBit `OpSpec` operations to Nat
 | `z23cc/op_binding/headless` | `native`, `js`, `wasm-gc` | Frozen `OpContract`, `KeyMint`, four-state machine (`DraftState`, `IntentLedger`, `ReceiptLedger`, `ResourceCache`), `BindingSession`, and failure-recovery matrix. Imports only `z23cc/webbit/spec` and `z23cc/webbit/schema`. |
 | `z23cc/op_binding/view` | `native`, `js`, `wasm-gc` | `FieldSource` provenance, `FieldBindingConfig`, `field_plans`, `submit_blocks` gate, `FieldErrors`, `FormViewState`, stable keys, and `render_form` (`NativeFieldCtx` per-field escape hatch). |
 | `z23cc/op_binding/transport` | `native`, `js`, `wasm-gc` | `OpHttpRequest`, explicit `Credentials`, `OpRoute`, `HttpTransport` trait, `BindingDriver` effect loop, and deterministic `FakeTransport`. |
+| `z23cc/op_binding/transport/web` | `native`, `js`, `wasm-gc` | `WebPool` adapting NativeBit's browser `connectHttpGroup` (`fetch`) snapshot ABI to `HttpTransport` with zero `extern "js"` FFI. |
 | `z23cc/op_binding/transport/macos` | `native` (`-all+native`) | `ClientPool` adapting NativeBit's macOS `ClientGroup` (`-lcurl`) to `HttpTransport`. Import directly from native executables so the root facade stays portable. |
 
 ## Quick Walkthrough
 
-```moonbit
+```moonbit nocheck
 // 1. Freeze a WebBit OpSpec once per form instance (catalog refreshes never hot-swap it)
 let contract = @ob.OpContract::of_spec(
   rename_spec,
@@ -84,6 +85,14 @@ let events = driver.pump(transport)
 
 For native macOS executables, import `"z23cc/op_binding/transport/macos" @ob_macos` and pass `@ob_macos.ClientPool::new(capacity=4, base_url="http://127.0.0.1:8080")` into `driver.pump(pool)` (link `-lcurl`).
 
+For Wasm-GC browser apps, import `"z23cc/op_binding/transport/web" @ob_web`, create `@ob_web.WebPool::new(capacity=4, base_url=origin)`, export the seven `connectHttpGroup` functions (`request_count`, `request_ticket`, `request_method`, `request_url`, `request_headers`, `request_body`, `receive`), and wire NativeBit's `connectHttpGroup(context, 4)` in JS. See [`examples/web_preview`](examples/web_preview) for a complete runnable browser preview:
+
+```sh
+moon build --target wasm-gc ./examples/web_preview
+node examples/web_preview/web/serve.mjs
+# Open http://127.0.0.1:8787/
+```
+
 ## Workspace Setup & Verification
 
 `moon.work` expects sibling checkouts of `webbit` and `nativebit`:
@@ -102,18 +111,20 @@ Because `moon.work` lists `../webbit/packages/webbit` and `../nativebit` as work
 python3 scripts/check_purity.py
 
 # 2. Zero-warning checks across all supported targets
-moon check --deny-warn --target native . ./headless ./view ./transport ./transport/macos
-moon check --deny-warn --target js . ./headless ./view ./transport
-moon check --deny-warn --target wasm-gc . ./headless ./view ./transport
+moon check --deny-warn --target native . ./headless ./view ./transport ./transport/web ./transport/macos
+moon check --deny-warn --target js . ./headless ./view ./transport ./transport/web
+moon check --deny-warn --target wasm-gc . ./headless ./view ./transport ./transport/web ./examples/web_preview
 
-# 3. Tests across all three targets
-moon test --target native . ./headless ./view ./transport ./transport/macos
-moon test --target js . ./headless ./view ./transport
-moon test --target wasm-gc . ./headless ./view ./transport
+# 3. Tests across all three targets + compiled Wasm-GC connectHttpGroup bridge
+moon test --target native . ./headless ./view ./transport ./transport/web ./transport/macos
+moon test --target js . ./headless ./view ./transport ./transport/web
+moon test --target wasm-gc . ./headless ./view ./transport ./transport/web
+moon build --target wasm-gc ./examples/web_preview
+node --test scripts/test_web_transport.mjs
 
 # 4. Interface and formatting (scoped to this repository)
-moon info . ./headless ./view ./transport ./transport/macos
-moon fmt lib.mbt headless/ view/ transport/ *.mbt
+moon info . ./headless ./view ./transport ./transport/web ./transport/macos
+moon fmt lib.mbt headless/ view/ transport/ examples/ *.mbt
 ```
 
 ## License

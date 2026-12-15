@@ -33,6 +33,7 @@
 | `z23cc/op_binding/headless` | `native`、`js`、`wasm-gc` | 冻结 `OpContract`、`KeyMint`、四态机（`DraftState`/`IntentLedger`/`ReceiptLedger`/`ResourceCache`）、`BindingSession` 与恢复矩阵；仅依赖 `z23cc/webbit/spec` 与 `z23cc/webbit/schema`。 |
 | `z23cc/op_binding/view` | `native`、`js`、`wasm-gc` | `FieldSource` 字段来源、`FieldBindingConfig`、`field_plans`、`submit_blocks` 门禁、`FieldErrors`、`FormViewState`、稳定控件键与 `render_form`（含 `NativeFieldCtx` 逐字段插槽）。 |
 | `z23cc/op_binding/transport` | `native`、`js`、`wasm-gc` | `OpHttpRequest`、显式 `Credentials`、`OpRoute`、`HttpTransport` trait、`BindingDriver` 副作用循环与确定性 `FakeTransport`。 |
+| `z23cc/op_binding/transport/web` | `native`、`js`、`wasm-gc` | `WebPool`，将 NativeBit 浏览器端 `connectHttpGroup`（`fetch`）快照 ABI 适配为 `HttpTransport`，零 `extern "js"` FFI。 |
 | `z23cc/op_binding/transport/macos` | 仅 `native`（`-all+native`） | `ClientPool`，将 NativeBit macOS `ClientGroup`（需链接 `-lcurl`）适配为 `HttpTransport`；由原生可执行文件直接导入，保持根门面三目标可移植。 |
 
 ## 快速上手
@@ -84,6 +85,14 @@ let events = driver.pump(transport)
 
 在 macOS 原生可执行文件中，导入 `"z23cc/op_binding/transport/macos" @ob_macos`，构造 `@ob_macos.ClientPool::new(capacity=4, base_url="http://127.0.0.1:8080")` 传入 `driver.pump(pool)` 即可（链接参数需带 `-lcurl`）。
 
+在 Wasm-GC 浏览器应用中，导入 `"z23cc/op_binding/transport/web" @ob_web`，构造 `@ob_web.WebPool::new(capacity=4, base_url=origin)`，导出 7 个 `connectHttpGroup` 接口（`request_count`、`request_ticket`、`request_method`、`request_url`、`request_headers`、`request_body`、`receive`）并在 JS 中接入 NativeBit 的 `connectHttpGroup(context, 4)`。完整可运行预览见 [`examples/web_preview`](examples/web_preview)：
+
+```sh
+moon build --target wasm-gc ./examples/web_preview
+node examples/web_preview/web/serve.mjs
+# 浏览器打开 http://127.0.0.1:8787/
+```
+
 ## 工作区布局与验证命令
 
 `moon.work` 要求与 `webbit`、`nativebit` 处于同级目录：
@@ -102,18 +111,20 @@ parent/
 python3 scripts/check_purity.py
 
 # 2. 三目标零警告检查
-moon check --deny-warn --target native . ./headless ./view ./transport ./transport/macos
-moon check --deny-warn --target js . ./headless ./view ./transport
-moon check --deny-warn --target wasm-gc . ./headless ./view ./transport
+moon check --deny-warn --target native . ./headless ./view ./transport ./transport/web ./transport/macos
+moon check --deny-warn --target js . ./headless ./view ./transport ./transport/web
+moon check --deny-warn --target wasm-gc . ./headless ./view ./transport ./transport/web ./examples/web_preview
 
-# 3. 三目标测试
-moon test --target native . ./headless ./view ./transport ./transport/macos
-moon test --target js . ./headless ./view ./transport
-moon test --target wasm-gc . ./headless ./view ./transport
+# 3. 三目标测试与真实 Wasm-GC connectHttpGroup 联调测试
+moon test --target native . ./headless ./view ./transport ./transport/web ./transport/macos
+moon test --target js . ./headless ./view ./transport ./transport/web
+moon test --target wasm-gc . ./headless ./view ./transport ./transport/web
+moon build --target wasm-gc ./examples/web_preview
+node --test scripts/test_web_transport.mjs
 
 # 4. 更新接口与格式化（限定本仓）
-moon info . ./headless ./view ./transport ./transport/macos
-moon fmt lib.mbt headless/ view/ transport/ *.mbt
+moon info . ./headless ./view ./transport ./transport/web ./transport/macos
+moon fmt lib.mbt headless/ view/ transport/ examples/ *.mbt
 ```
 
 ## 开源协议

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>op_binding · Web (Wasm-GC) Preview</title>
+<style>
+  html, body, main, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #14161a; }
+  main { position: relative; }
+  #app { display: block; outline: none; touch-action: none; }
+  #mirror { position: absolute; inset: 0; opacity: 0; pointer-events: none; overflow: hidden; }
+  #failure { position: absolute; left: 1rem; top: 1rem; color: #f87171; font: 14px/1.4 ui-monospace, monospace; }
+</style>
+<main>
+  <canvas id="app" tabindex="0" aria-label="op_binding Web Preview"></canvas>
+  <div id="mirror"></div>
+  <output hidden id="failure"></output>
+</main>
+<script type="module" src="./app.mjs"></script>
+</html>

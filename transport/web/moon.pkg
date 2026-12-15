@@ -1,0 +1,11 @@
+import {
+  "z23cc/nativebit/http" @nb_http,
+  "z23cc/op_binding/transport",
+}
+
+import {
+  "moonbitlang/core/json",
+  "z23cc/op_binding/headless",
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+} for "test"

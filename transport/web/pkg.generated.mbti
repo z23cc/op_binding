@@ -1,0 +1,32 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/op_binding/transport/web"
+
+import {
+  "z23cc/op_binding/transport",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct WebPool {
+  // private fields
+}
+pub fn WebPool::active(Self) -> Bool
+pub fn WebPool::capacity(Self) -> Int32
+pub fn WebPool::dispose(Self) -> Unit
+pub fn WebPool::has_completed(Self) -> Bool
+pub fn WebPool::new(capacity? : Int32, base_url? : String) -> Self
+pub fn WebPool::receive(Self, Int32, Int32, elapsed_ms? : Int32, body? : String) -> Bool
+pub fn WebPool::request_body(Self, Int32) -> String
+pub fn WebPool::request_count(Self) -> Int32
+pub fn WebPool::request_headers(Self, Int32) -> String
+pub fn WebPool::request_method(Self, Int32) -> String
+pub fn WebPool::request_ticket(Self, Int32) -> Int32
+pub fn WebPool::request_url(Self, Int32) -> String
+pub impl @transport.HttpTransport for WebPool
+
+// Type aliases
+
+// Traits

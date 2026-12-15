@@ -36,6 +36,8 @@ HEADLESS = ROOT / "headless"
 VIEW = ROOT / "view"
 TRANSPORT = ROOT / "transport"
 TRANSPORT_MACOS = TRANSPORT / "macos"
+TRANSPORT_WEB = TRANSPORT / "web"
+EXAMPLES = ROOT / "examples"
 
 BANNED_EVERYWHERE = (
     "z23cc/webbit_browser",
@@ -84,6 +86,7 @@ SELF_MODULE = "z23cc/op_binding"
 # facade -- may import anything beneath it.
 LAYER_IMPORTS_BELOW: tuple[tuple[pathlib.Path, tuple[str, ...]], ...] = (
     (TRANSPORT_MACOS, (f"{SELF_MODULE}/headless", f"{SELF_MODULE}/transport")),
+    (TRANSPORT_WEB, (f"{SELF_MODULE}/headless", f"{SELF_MODULE}/transport")),
     (HEADLESS, ()),
     (VIEW, (f"{SELF_MODULE}/headless",)),
     (TRANSPORT, (f"{SELF_MODULE}/headless",)),
@@ -237,10 +240,15 @@ def check_target_restrictions(failures: list[str]) -> None:
                     'exactly "-all+native"; a bare "+native" does not exclude '
                     "the other targets"
                 )
+        elif path.is_relative_to(EXAMPLES):
+            # Standalone example hosts (e.g. a wasm-gc browser preview) may
+            # restrict their own target without affecting the portable library.
+            continue
         elif restricted:
             failures.append(
-                f"{rel}: only transport/macos may restrict its targets; "
-                "every other package must build on native, js and wasm-gc"
+                f"{rel}: only transport/macos (and example hosts) may restrict "
+                "targets; every other library package must build on native, js "
+                "and wasm-gc"
             )
 
 
