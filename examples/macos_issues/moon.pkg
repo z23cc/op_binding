@@ -3,10 +3,11 @@ import {
   "moonbitlang/core/json",
   "z23cc/webbit/schema",
   "z23cc/webbit/spec",
+  "z23cc/nativebit" @nb,
   "z23cc/nativebit/element",
   "z23cc/nativebit/engine",
   "z23cc/nativebit/base",
-  "z23cc/nativebit/platform/macos" @macos,
+  "z23cc/nativebit/platform/macos",
   "z23cc/op_binding" @ob,
   "z23cc/op_binding/transport/macos" @ob_macos,
 }

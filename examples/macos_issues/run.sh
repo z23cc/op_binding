@@ -14,10 +14,12 @@ NATIVEBIT_ROOT="$(cd "${OP_BINDING_ROOT}/../nativebit" && pwd)"
 WEBBIT_ROOT="$(cd "${OP_BINDING_ROOT}/../webbit" && pwd)"
 
 EXTERNAL_URL=""
+SMOKE_MODE=0
 EXTRA_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --url) EXTERNAL_URL="$2"; shift 2 ;;
+    --smoke) SMOKE_MODE=1; EXTRA_ARGS+=("$1"); shift ;;
     *) EXTRA_ARGS+=("$1"); shift ;;
   esac
 done
@@ -36,8 +38,51 @@ if [[ ! -x "${APP_BIN}" ]]; then
   APP_BIN="${OP_BINDING_ROOT}/_build/native/debug/build/examples/macos_issues/macos_issues.exe"
 fi
 
+wrap_app_bundle() {
+  local bundle="${OP_BINDING_ROOT}/_build/macos/IssuesWorkbench.app"
+  mkdir -p "${bundle}/Contents/MacOS"
+  cp -f "${APP_BIN}" "${bundle}/Contents/MacOS/IssuesWorkbench"
+  chmod +x "${bundle}/Contents/MacOS/IssuesWorkbench"
+  cat > "${bundle}/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Issues Workbench</string>
+  <key>CFBundleExecutable</key>
+  <string>IssuesWorkbench</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.z23cc.op-binding.issues</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>IssuesWorkbench</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+  printf '%s/Contents/MacOS/IssuesWorkbench' "${bundle}"
+}
+
+RUN_BIN="${APP_BIN}"
+if [[ "${SMOKE_MODE}" -eq 0 ]]; then
+  RUN_BIN="$(wrap_app_bundle)"
+fi
+
 if [[ -n "${EXTERNAL_URL}" ]]; then
-  exec "${APP_BIN}" --url "${EXTERNAL_URL}" "${EXTRA_ARGS[@]}"
+  exec "${RUN_BIN}" --url "${EXTERNAL_URL}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 fi
 
 # 3. Build and start the real WebBit Issues HTTP + MCP server on an ephemeral port.
@@ -65,4 +110,4 @@ done
 curl -fsS "${BASE_URL}/ping" >/dev/null
 
 echo "== Running macos_issues against live WebBit server (${BASE_URL}) =="
-"${APP_BIN}" --url "${BASE_URL}" "${EXTRA_ARGS[@]}"
+"${RUN_BIN}" --url "${BASE_URL}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}

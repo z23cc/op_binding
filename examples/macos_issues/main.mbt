@@ -256,7 +256,10 @@ fn make_create_config(
 ) -> @ob.FieldBindingConfig[WorkbenchMsg] {
   @ob.FieldBindingConfig::new()
   .with_label(pointer="/title", label="New Issue Title (min 3 chars)")
-  .with_label(pointer="/audit_token", label="Audit Token (writeOnly custom slot)")
+  .with_label(
+    pointer="/audit_token",
+    label="Audit Token (writeOnly custom slot)",
+  )
   .with_order(["/title", "/audit_token"])
   .with_custom_widget(pointer="/audit_token", render=ctx => {
     // Demonstrate per-field escape hatch on a writeOnly field: render our own
@@ -380,9 +383,10 @@ fn schedule_list_refresh(state : WorkbenchState) -> Unit {
 
 ///|
 fn apply_list_from_cache(state : WorkbenchState) -> Unit {
-  let key = state.driver
-    .session()
-    .identity.resource_key(op_name="issues_list", canonical_query="all")
+  let key = state.driver.session().identity.resource_key(
+    op_name="issues_list",
+    canonical_query="all",
+  )
   guard state.driver.session().resources.get(key) is Some(entry) else { return }
   let parsed = parse_issue_list(entry.value())
   state.issues = parsed
@@ -474,9 +478,7 @@ fn handle_driver_events(
             if is_create {
               state.create_errors = @ob.FieldErrors::empty()
               // Switch to the newly created issue if present in receipt output.
-              if state.driver
-                .session()
-                .receipts.for_intent(
+              if state.driver.session().receipts.for_intent(
                   intent_id,
                   scope=state.driver.session().identity,
                 )
@@ -641,7 +643,10 @@ fn workbench_update(
         let (next_view, draft_events) = state.rename_view.apply(event, draft~)
         state.rename_view = next_view.clear_focus_request()
         for ev in draft_events {
-          handle_driver_events(state, state.driver.edit(state.rename_form_id, ev))
+          handle_driver_events(
+            state,
+            state.driver.edit(state.rename_form_id, ev),
+          )
         }
         if !draft_events.is_empty() {
           state.rename_errors = @ob.FieldErrors::empty()
@@ -654,7 +659,10 @@ fn workbench_update(
         let (next_view, draft_events) = state.create_view.apply(event, draft~)
         state.create_view = next_view.clear_focus_request()
         for ev in draft_events {
-          handle_driver_events(state, state.driver.edit(state.create_form_id, ev))
+          handle_driver_events(
+            state,
+            state.driver.edit(state.create_form_id, ev),
+          )
         }
         if !draft_events.is_empty() {
           state.create_errors = @ob.FieldErrors::empty()
@@ -666,7 +674,11 @@ fn workbench_update(
       let (next_model, _) = @base.text_input_update(state.secret_input, ev)
       state.secret_input = next_model
       let text = next_model.edit.committed_text()
-      let value : @ob.FieldDraft = if text == "" { Absent } else { RawText(text) }
+      let value : @ob.FieldDraft = if text == "" {
+        Absent
+      } else {
+        RawText(text)
+      }
       handle_driver_events(
         state,
         state.driver.edit(
@@ -861,13 +873,17 @@ fn pill(
   @element.div()
   .padding_xy(8.0, 3.0)
   .radius(6.0)
-  .bg(if accent { theme.accent } else { theme.bg_elevated })
-  .border(1.0, theme.border)
+  .bg(if accent { theme.bg_selected } else { theme.bg_elevated })
+  .border(1.0, if accent { theme.bg_selected } else { theme.border })
   .child(
     @element.text(
       text,
       size_pt=theme.label_size_pt,
-      color=theme.text_primary,
+      color=if accent {
+        @nb.Color::rgb(255, 255, 255)
+      } else {
+        theme.text_primary
+      },
       wrap=false,
     ),
   )
@@ -885,6 +901,9 @@ fn issue_row(
   } else {
     issue.tags.map(t => "#\{t}").join(" ")
   }
+  let on_selected_primary = @nb.Color::rgb(255, 255, 255)
+  let on_selected_subtle = @nb.Color::rgb(219, 234, 254)
+  let selected_border = @nb.Color::rgb(147, 197, 253)
   @element.div()
   .key(2000UL + idx.to_uint64())
   .col()
@@ -893,7 +912,7 @@ fn issue_row(
   .gap(4.0)
   .radius(8.0)
   .bg(if selected { theme.bg_selected } else { theme.bg_elevated })
-  .border(1.0, if selected { theme.accent } else { theme.border })
+  .border(1.0, if selected { selected_border } else { theme.border })
   .on_click(SelectIssue(issue.id))
   .child(
     @base.row(
@@ -901,14 +920,14 @@ fn issue_row(
         @element.text(
           issue.id,
           size_pt=theme.label_size_pt,
-          color=theme.accent,
+          color=if selected { on_selected_subtle } else { theme.accent },
           wrap=false,
         ),
         @base.spacer(),
         @element.text(
           "\{issue.status} · r\{issue.revision}",
           size_pt=theme.label_size_pt,
-          color=theme.text_muted,
+          color=if selected { on_selected_subtle } else { theme.text_muted },
           wrap=false,
         ),
       ],
@@ -919,7 +938,7 @@ fn issue_row(
     @element.text(
       issue.title,
       size_pt=theme.font_size_pt,
-      color=theme.text_primary,
+      color=if selected { on_selected_primary } else { theme.text_primary },
       wrap=true,
     ),
   )
@@ -931,7 +950,7 @@ fn issue_row(
         @element.text(
           tag_text,
           size_pt=theme.label_size_pt,
-          color=theme.text_muted,
+          color=if selected { on_selected_subtle } else { theme.text_muted },
           wrap=false,
         ),
       )
@@ -941,7 +960,11 @@ fn issue_row(
 
 ///|
 fn workbench_view(state : WorkbenchState) -> @element.Element[WorkbenchMsg] {
-  let theme = if state.dark { @base.Theme::dark() } else { @base.Theme::light() }
+  let theme = if state.dark {
+    @base.Theme::dark()
+  } else {
+    @base.Theme::light()
+  }
   let overlays : Array[@element.OverlayEntry[WorkbenchMsg]] = []
 
   // Top bar
@@ -965,7 +988,11 @@ fn workbench_view(state : WorkbenchState) -> @element.Element[WorkbenchMsg] {
         disabled=state.agent_in_flight is Some(_) || state.selected_id == "",
       ),
       @base.button(
-        if state.dark { "Light" } else { "Dark" },
+        if state.dark {
+          "Light"
+        } else {
+          "Dark"
+        },
         ToggleTheme,
         theme,
         1004UL,
@@ -1006,9 +1033,8 @@ fn workbench_view(state : WorkbenchState) -> @element.Element[WorkbenchMsg] {
 
   // Right detail pane
   let detail_children : Array[@element.Element[WorkbenchMsg]] = []
-  let receipts = state.driver
-    .session()
-    .receipts.records_for(state.driver.session().identity)
+  let receipts = state.driver.session().receipts
+    .records_for(state.driver.session().identity)
     .length()
   let in_flight = state.driver.in_flight().length()
 
@@ -1300,7 +1326,10 @@ fn build_state(base_url : String) -> WorkbenchState {
     @base.TextInputModel::new(text=""),
   )
   let create_config = make_create_config(() => secret_ref.val)
-  let create_plans = @ob.field_plans(contract=create_contract, config=create_config)
+  let create_plans = @ob.field_plans(
+    contract=create_contract,
+    config=create_config,
+  )
   let empty_rename_config = make_rename_config("ISS-1", None)
   let empty_rename_plans = @ob.field_plans(
     contract=rename_contract,
@@ -1410,7 +1439,9 @@ fn run_smoke(base_url : String) -> Unit raise {
     () => state.issues.length() >= 2 && state.rename_form_id != 0UL,
     "initial GET /issues",
   )
-  println("[ok] loaded \{state.issues.length()} issues; selected \{state.selected_id}")
+  println(
+    "[ok] loaded \{state.issues.length()} issues; selected \{state.selected_id}",
+  )
 
   // 2. Create a new issue with writeOnly audit_token via custom slot.
   ignore(workbench_update(state, SwitchPane(CreateIssue)))
@@ -1419,10 +1450,7 @@ fn run_smoke(base_url : String) -> Unit raise {
       state,
       CreateField(
         Draft(
-          event=EditField(
-            pointer="/title",
-            value=RawText("Native macOS issue"),
-          ),
+          event=EditField(pointer="/title", value=RawText("Native macOS issue")),
         ),
       ),
     ),
@@ -1481,9 +1509,7 @@ fn run_smoke(base_url : String) -> Unit raise {
   ignore(
     workbench_update(
       state,
-      RenameField(
-        Draft(event=EditField(pointer="/title", value=RawText("ab"))),
-      ),
+      RenameField(Draft(event=EditField(pointer="/title", value=RawText("ab")))),
     ),
   )
   ignore(workbench_update(state, SubmitRename))
@@ -1503,7 +1529,9 @@ fn run_smoke(base_url : String) -> Unit raise {
   let invalid_ids = rt.ax_invalid_ids(ax)
   let err_nodes = ax.nodes.filter(n => n.role is ErrorMessage)
   if invalid_ids.is_empty() || err_nodes.is_empty() {
-    fail("expected NBAX v5 invalid bit and ErrorMessage node on validation error")
+    fail(
+      "expected NBAX v5 invalid bit and ErrorMessage node on validation error",
+    )
   }
   println(
     "[ok] NBAX v5 published \{invalid_ids.length()} invalid control(s) and \{err_nodes.length()} ErrorMessage node(s)",
@@ -1535,7 +1563,9 @@ fn run_smoke(base_url : String) -> Unit raise {
   if dirty_draft.base_revision != Some("2") {
     fail("dirty draft base_revision moved under remote MCP write")
   }
-  println("[ok] Agent MCP HTTP rename advanced server to rev 3 while dirty draft stayed at rev 2")
+  println(
+    "[ok] Agent MCP HTTP rename advanced server to rev 3 while dirty draft stayed at rev 2",
+  )
 
   // 6. Submitting stale draft hits real 409 -> auto-refresh fetches Agent's title -> KeepLocalDraft -> commit rev 4.
   ignore(workbench_update(state, SubmitRename))
@@ -1561,7 +1591,9 @@ fn run_smoke(base_url : String) -> Unit raise {
     },
     "KeepLocalDraft resubmit committed rev 4",
   )
-  println("[ok] KeepLocalDraft re-baselined and committed rev 4 with UTF-8 title intact")
+  println(
+    "[ok] KeepLocalDraft re-baselined and committed rev 4 with UTF-8 title intact",
+  )
   println("MACOS_ISSUES_SMOKE_PASS")
 }
 
