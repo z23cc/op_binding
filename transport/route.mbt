@@ -160,8 +160,18 @@ pub fn OpRoute::fields_of(
 pub(all) enum TransportOutcome {
   /// A reply arrived, whatever its status.
   Completed(status~ : Int32, body~ : String)
-  /// No reply: the socket dropped, the deadline passed, the process died.
+  /// The request was never put on the wire.
+  NotSent(reason~ : String)
+  /// The request went out and no reply came back.
   Lost(reason~ : String)
+}
+
+///|
+pub fn TransportOutcome::of_error(error : TransportError) -> TransportOutcome {
+  match error {
+    TransportError::NotSent(reason~) => NotSent(reason~)
+    TransportError::Lost(reason~) => Lost(reason~)
+  }
 }
 
 ///|
@@ -177,6 +187,19 @@ pub fn OpRoute::settle_signal(
 ) -> @headless.ResponseSignal {
   match outcome {
     Lost(_) => ResponseLost
+    // A request that was never built or never started did not reach the server,
+    // so its outcome is known: settling it as a refusal releases the key and
+    // the form works again once the cause is fixed. Treating it as a lost reply
+    // would freeze a key over a request that never existed.
+    NotSent(reason~) =>
+      Faulted(
+        fault=@spec.Fault::transient(
+          code="transport.not_sent",
+          message="the request was not put on the wire: \{reason}",
+          retryable=true,
+        ),
+        server_snapshot=None,
+      )
     Completed(status~, body~) => {
       let parsed = parse_body(body)
       if status == self.success_status {
@@ -287,7 +310,7 @@ fn project_rows(
 ///|
 /// Render a JSON number the way a control should show it: an integral value
 /// keeps its integer spelling, so an `Int` field does not come back as `7.0`.
-pub fn number_text(n : Double) -> String {
+fn number_text(n : Double) -> String {
   if n == n.trunc() && n.abs() < 9.0e15 {
     n.to_int64().to_string()
   } else {

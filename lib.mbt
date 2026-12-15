@@ -87,6 +87,20 @@ pub using @view {
   type FormViewState,
   type NativeFieldCtx,
   type FormRender,
+
+  // Entry points
+  field_plans,
+  submit_blocks,
+  render_form,
+  widget_kind_of,
+  draft_text,
+  draft_bool,
+
+  // Stable control keys
+  field_key,
+  error_key,
+  row_field_key,
+  key_collisions,
 }
 
 ///|
@@ -96,6 +110,7 @@ pub using @transport {
   type Credentials,
   type RequestFault,
   type HttpReply,
+  type TransportError,
   trait HttpTransport,
 
   // Routes and reply classification
@@ -109,4 +124,8 @@ pub using @transport {
   // Deterministic fault injection
   type FakeReply,
   type FakeTransport,
+
+  // Entry points
+  native_method,
+  project_draft_fields,
 }

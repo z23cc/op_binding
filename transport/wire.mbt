@@ -206,8 +206,33 @@ pub fn HttpReply::new(status~ : Int32, body~ : String = "") -> HttpReply {
 pub(open) trait HttpTransport {
   fn poll(Self, Array[(Int32, OpHttpRequest)]) -> (
     Int32,
-    Result[HttpReply, String],
+    Result[HttpReply, TransportError],
   )?
+}
+
+///|
+/// Why no reply came back.
+///
+/// The split is the whole point. A write that was never put on the wire did not
+/// happen, and must settle as a plain refusal so the form unlocks. A write that
+/// went out and lost its reply has an unknown outcome and must freeze its key.
+/// Collapsing the two either strands every unsendable request behind a
+/// reconciliation it does not need, or releases a key whose write may have landed.
+#derive(Eq, Debug)
+pub(all) enum TransportError {
+  /// The request never left: it could not be rendered, or the client refused to
+  /// start it at all.
+  NotSent(reason~ : String)
+  /// The request went out and no usable reply came back: a dropped socket, an
+  /// expired deadline, an oversized response.
+  Lost(reason~ : String)
+}
+
+///|
+pub fn TransportError::reason(self : TransportError) -> String {
+  match self {
+    NotSent(reason~) | Lost(reason~) => reason
+  }
 }
 
 ///|

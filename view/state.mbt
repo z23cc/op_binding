@@ -190,10 +190,18 @@ pub fn FormViewState::sync_from_draft(
 ///   * marked -> marked: `CompositionUpdate`;
 ///   * marked -> unmarked: `CompositionCommit`, or `CompositionCancel` when the
 ///     committed text came back to what it was before the composition opened;
-///   * unmarked -> unmarked: `EditField`.
+///   * unmarked -> unmarked: `EditField`, and only when the committed text
+///     actually changed.
+///
+/// That last clause is load-bearing. A text control reports caret moves,
+/// selection changes and focus with the same `Edit` event as a keystroke, and
+/// `EditField` marks the draft dirty and advances `edit_gen` -- so without it,
+/// clicking into a clean field would lock that draft against every background
+/// refresh and void a conflict confirmation the user was still holding.
 pub fn FormViewState::apply(
   self : FormViewState,
   event : FieldEvent,
+  draft~ : @headless.DraftState,
 ) -> (FormViewState, Array[@headless.DraftEvent]) {
   match event {
     Draft(event~) => (self, [event])
@@ -236,6 +244,11 @@ pub fn FormViewState::apply(
           ],
         )
       }
+      if text == before.edit.committed_text() {
+        // A caret move, a selection, a focus change: the control's state moved,
+        // the value did not.
+        return (next, [])
+      }
       (next, [EditField(pointer~, value=RawText(text))])
     }
     Choose(pointer~, action~) => {
@@ -267,6 +280,11 @@ pub fn FormViewState::apply(
                 value~,
               ) ==
               key {
+              // Re-picking the value already in the draft closes the list and
+              // nothing more: it is not an edit, and must not dirty the draft.
+              if draft_text(draft, pointer) == value {
+                return (next, [])
+              }
               return (next, [EditField(pointer~, value=RawText(value))])
             }
           }

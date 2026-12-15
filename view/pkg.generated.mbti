@@ -115,7 +115,7 @@ pub struct FormViewState {
   form_instance_id : UInt64
   // private fields
 }
-pub fn FormViewState::apply(Self, FieldEvent) -> (Self, Array[@headless.DraftEvent])
+pub fn FormViewState::apply(Self, FieldEvent, draft~ : @headless.DraftState) -> (Self, Array[@headless.DraftEvent])
 pub fn FormViewState::apply_effects(Self, Array[@headless.Effect], plans~ : Array[FieldPlan]) -> Self
 pub fn FormViewState::choice_values(Self, String) -> Array[String]
 pub fn FormViewState::clear_focus_request(Self) -> Self

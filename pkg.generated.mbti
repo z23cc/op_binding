@@ -2,13 +2,41 @@
 package "z23cc/op_binding"
 
 import {
+  "moonbitlang/core/json",
+  "z23cc/nativebit/base",
+  "z23cc/nativebit/http",
   "z23cc/op_binding/headless",
   "z23cc/op_binding/transport",
   "z23cc/op_binding/view",
+  "z23cc/webbit/spec",
 }
 
 // Values
+pub fn draft_bool(@headless.DraftState, String) -> Bool
+
+pub fn draft_text(@headless.DraftState, String) -> String
+
+pub fn error_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64
+
+pub fn field_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64
+
+pub fn[Msg] field_plans(contract~ : @headless.OpContract, config~ : @view.FieldBindingConfig[Msg]) -> Array[@view.FieldPlan]
+
+pub fn key_collisions(form_instance_id~ : UInt64, pointers~ : Array[String]) -> Array[(String, String)]
+
+pub fn native_method(@spec.HttpMethod) -> @http.Method?
+
 pub fn op_binding_version() -> String
+
+pub fn project_draft_fields(@json.Json, row_id_of? : (String, @json.Json) -> String?) -> Map[String, @headless.FieldDraft]
+
+pub fn[Msg] render_form(state~ : @view.FormViewState, draft~ : @headless.DraftState, config~ : @view.FieldBindingConfig[Msg], plans~ : Array[@view.FieldPlan], errors~ : @view.FieldErrors, theme~ : @base.Theme, lift~ : (@view.FieldEvent) -> Msg, width_pt? : Float) -> @view.FormRender[Msg]
+
+pub fn row_field_key(form_instance_id~ : UInt64, pointer~ : String, row_id~ : String, field~ : String) -> UInt64
+
+pub fn submit_blocks(Array[@view.FieldPlan]) -> Array[@view.ViewBlock]
+
+pub fn widget_kind_of(@json.Json?) -> @view.WidgetKind
 
 // Errors
 
@@ -118,6 +146,8 @@ pub using @headless {type SessionConfig}
 pub using @headless {type SettleDecision}
 
 pub using @headless {type SubmitOutcome}
+
+pub using @transport {type TransportError}
 
 pub using @transport {type TransportOutcome}
 

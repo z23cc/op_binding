@@ -94,6 +94,9 @@ pub impl @transport.HttpTransport for ClientPool with fn poll(self, pending) {
   // A request that cannot be rendered fails on its own ticket rather than
   // stalling the window: the pool still polls everything else this round.
   if self.unsendable is [failure, ..] {
+    // Reported as `NotSent`: the request was never rendered, so the write did
+    // not happen and the session may settle it as a plain refusal instead of
+    // freezing its key behind a reconciliation it does not need.
     let rest : Array[(Int32, String)] = []
     for i, item in self.unsendable {
       if i > 0 {
@@ -104,7 +107,7 @@ pub impl @transport.HttpTransport for ClientPool with fn poll(self, pending) {
     for item in rest {
       self.unsendable.push(item)
     }
-    return Some((failure.0, Err(failure.1)))
+    return Some((failure.0, Err(NotSent(reason=failure.1))))
   }
   // The full live snapshot, in increasing ticket order. Tickets past the
   // pool's capacity wait here rather than in libcurl; because tickets only ever
@@ -132,6 +135,12 @@ pub impl @transport.HttpTransport for ClientPool with fn poll(self, pending) {
           ),
         ),
       )
-    Err(reason) => Some((ticket, Err(reason)))
+    // `ClientGroup` reports a request it could never open with this exact
+    // string. That one never reached the network, so it is `NotSent`; every
+    // other failure -- a timeout, an oversized response, an aborted transfer --
+    // may well have reached the server and leaves a write's outcome unknown.
+    Err("Could not start request.") =>
+      Some((ticket, Err(NotSent(reason="Could not start request."))))
+    Err(reason) => Some((ticket, Err(Lost(reason~))))
   }
 }

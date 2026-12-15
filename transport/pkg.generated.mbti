@@ -12,8 +12,6 @@ import {
 // Values
 pub fn native_method(@spec.HttpMethod) -> @z23cc/nativebit/http.Method?
 
-pub fn number_text(Double) -> String
-
 pub fn parse_body(String) -> @json.Json?
 
 pub fn project_draft_fields(@json.Json, row_id_of? : (String, @json.Json) -> String?) -> Map[String, @headless.FieldDraft]
@@ -25,19 +23,25 @@ pub struct BindingDriver {
   // private fields
 }
 pub fn BindingDriver::begin_refresh(Self, op_name~ : String, canonical_query? : String, forms? : Array[UInt64], now_ms? : UInt64) -> (Int32?, Array[DriverEvent])
-pub fn BindingDriver::begin_refresh_with(Self, op_name~ : String, request~ : OpHttpRequest, canonical_query? : String, forms? : Array[UInt64], now_ms? : UInt64) -> (Int32, Array[DriverEvent])
+pub fn BindingDriver::begin_refresh_with(Self, op_name~ : String, request~ : OpHttpRequest, canonical_query? : String, forms? : Array[UInt64], now_ms? : UInt64) -> (Int32?, Array[DriverEvent])
 pub fn BindingDriver::cancel(Self, Int32) -> Bool
+pub fn BindingDriver::close_form(Self, UInt64) -> Unit
+pub fn BindingDriver::draft(Self, UInt64) -> @headless.DraftState?
 pub fn BindingDriver::edit(Self, UInt64, @headless.DraftEvent) -> Array[DriverEvent]
 pub fn BindingDriver::in_flight(Self) -> Array[Int32]
 pub fn BindingDriver::new(session~ : @headless.BindingSession, credentials? : Credentials) -> Self
+pub fn BindingDriver::open_form(Self, contract~ : @headless.OpContract, base_revision? : String, values? : Map[String, @headless.FieldDraft]) -> UInt64
 pub fn BindingDriver::pump(Self, &HttpTransport, now_ms? : UInt64) -> Array[DriverEvent]
 pub fn BindingDriver::register(Self, OpRoute) -> Unit
 pub fn BindingDriver::resolve(Self, UInt64, @headless.ReconcileAction, now_ms? : UInt64) -> Array[DriverEvent]
+pub fn BindingDriver::revoke_access(Self, now_ms? : UInt64) -> (@headless.SettleDecision, Array[DriverEvent])
 pub fn BindingDriver::route(Self, String) -> OpRoute?
 pub fn BindingDriver::session(Self) -> @headless.BindingSession
 pub fn BindingDriver::set_credentials(Self, Credentials) -> Unit
 pub fn BindingDriver::set_session(Self, @headless.BindingSession) -> Unit
 pub fn BindingDriver::submit(Self, UInt64, now_ms? : UInt64) -> (@headless.SubmitOutcome, Array[DriverEvent])
+pub fn BindingDriver::switch_identity(Self, @headless.IntentScope, credentials? : Credentials, now_ms? : UInt64) -> Array[DriverEvent]
+pub fn BindingDriver::ticket_of(Self, Int32) -> Int32?
 
 pub struct Credentials {
   // private fields
@@ -49,8 +53,9 @@ pub fn Credentials::with_header(Self, name~ : String, value~ : String) -> Self
 
 pub(all) enum DriverEvent {
   Raised(effect~ : @headless.Effect)
-  Settled(intent_id~ : UInt64, decision~ : @headless.SettleDecision)
+  Settled(intent_id~ : UInt64, decision~ : @headless.SettleDecision, fault~ : @spec.Fault?)
   Queried(ticket~ : @headless.QueryTicket, admission~ : @headless.QueryAdmission)
+  RefreshSkipped(form_instance_id~ : UInt64, reason~ : String)
   ReadFailed(op_name~ : String, reason~ : String)
   Unroutable(intent_id~ : UInt64, op_name~ : String)
 }
@@ -58,6 +63,7 @@ pub(all) enum DriverEvent {
 pub(all) enum FakeReply {
   Replied(status~ : Int32, body~ : String)
   Dropped(reason~ : String)
+  Unsendable(reason~ : String)
 }
 pub fn FakeReply::digest_mismatch() -> Self
 pub fn FakeReply::fault(@spec.Fault, status? : Int32) -> Self
@@ -75,11 +81,12 @@ pub struct FakeTransport {
 pub fn FakeTransport::active(Self) -> Int32
 pub fn FakeTransport::cancelled(Self) -> Array[Int32]
 pub fn FakeTransport::hold(Self, Bool) -> Unit
-pub fn FakeTransport::new() -> Self
+pub fn FakeTransport::new(base_url? : String) -> Self
 pub fn FakeTransport::on(Self, ticket~ : Int32, reply~ : FakeReply) -> Unit
 pub fn FakeTransport::otherwise(Self, FakeReply) -> Unit
 pub fn FakeTransport::release(Self, Int32) -> Unit
 pub fn FakeTransport::request(Self, Int32) -> OpHttpRequest?
+pub fn FakeTransport::skip_wire_validation(Self) -> Unit
 pub fn FakeTransport::started(Self) -> Array[Int32]
 pub impl HttpTransport for FakeTransport
 
@@ -124,14 +131,23 @@ pub(all) enum RequestFault {
   Rejected(reason~ : String)
 }
 
-pub(all) enum TransportOutcome {
-  Completed(status~ : Int32, body~ : String)
+#derive(Eq, @debug.Debug)
+pub(all) enum TransportError {
+  NotSent(reason~ : String)
   Lost(reason~ : String)
 }
+pub fn TransportError::reason(Self) -> String
+
+pub(all) enum TransportOutcome {
+  Completed(status~ : Int32, body~ : String)
+  NotSent(reason~ : String)
+  Lost(reason~ : String)
+}
+pub fn TransportOutcome::of_error(TransportError) -> Self
 
 // Type aliases
 
 // Traits
 pub(open) trait HttpTransport {
-  fn poll(Self, Array[(Int32, OpHttpRequest)]) -> (Int32, Result[HttpReply, String])?
+  fn poll(Self, Array[(Int32, OpHttpRequest)]) -> (Int32, Result[HttpReply, TransportError])?
 }

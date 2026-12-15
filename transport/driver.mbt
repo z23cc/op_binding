@@ -15,13 +15,22 @@ pub(all) enum DriverEvent {
   /// `RefetchResources` needs the host, which alone knows which forms a
   /// resource key is bound to.
   Raised(effect~ : @headless.Effect)
-  /// One submitted intent settled.
-  Settled(intent_id~ : UInt64, decision~ : @headless.SettleDecision)
+  /// One submitted intent settled. The fault is carried through because a
+  /// server may address a single field with `Fault.pointer` alone and no
+  /// `field_errors`: the session reports that as a plain refusal, so without
+  /// the fault itself the host could never route it onto its control.
+  Settled(
+    intent_id~ : UInt64,
+    decision~ : @headless.SettleDecision,
+    fault~ : @spec.Fault?,
+  )
   /// One resource read landed, or was discarded as late or cross-epoch.
   Queried(
     ticket~ : @headless.QueryTicket,
     admission~ : @headless.QueryAdmission,
   )
+  /// An admitted read was not forwarded to this form.
+  RefreshSkipped(form_instance_id~ : UInt64, reason~ : String)
   /// A read did not produce a usable payload. Reads carry no key, so there is
   /// nothing to reconcile: the host re-reads when it chooses.
   ReadFailed(op_name~ : String, reason~ : String)
@@ -44,6 +53,14 @@ priv struct DriverJob {
   request : OpHttpRequest
   due_ms : UInt64
   kind : JobKind
+  /// The transport ticket, allocated when the job is first handed to the
+  /// transport -- never when it is scheduled.
+  ///
+  /// `ClientGroup` admits a ticket only if it is greater than the highest it has
+  /// already started. A delayed replay whose ticket was reserved up front would
+  /// therefore be refused for good as soon as any later request started, which
+  /// is precisely the bounded `in_flight` retry the recovery matrix depends on.
+  mut ticket : Int32?
 }
 
 ///|
@@ -53,7 +70,8 @@ pub struct BindingDriver {
   priv mut credentials : Credentials
   priv routes : Map[String, OpRoute]
   priv jobs : Map[Int32, DriverJob]
-  priv mut live : Array[Int32]
+  priv mut order : Array[Int32]
+  priv mut next_job : Int32
   priv mut next_ticket : Int32
 }
 
@@ -67,7 +85,8 @@ pub fn BindingDriver::new(
     credentials,
     routes: Map([]),
     jobs: Map([]),
-    live: [],
+    order: [],
+    next_job: 1,
     next_ticket: 1,
   }
 }
@@ -90,9 +109,9 @@ pub fn BindingDriver::session(self : BindingDriver) -> @headless.BindingSession 
 }
 
 ///|
-/// Replace the session. For the transitions the host drives itself -- opening
-/// and closing forms, switching identity -- so the driver is never a second,
-/// divergent copy of the session's API.
+/// Replace the session wholesale. For a host driving a transition this driver
+/// has no wrapper for; the wrapped ones below exist because their effects --
+/// `CancelInFlight` above all -- must actually run.
 pub fn BindingDriver::set_session(
   self : BindingDriver,
   session : @headless.BindingSession,
@@ -101,9 +120,42 @@ pub fn BindingDriver::set_session(
 }
 
 ///|
+/// Open a form instance, locking its operation description and baseline.
+pub fn BindingDriver::open_form(
+  self : BindingDriver,
+  contract~ : @headless.OpContract,
+  base_revision? : String,
+  values~ : Map[String, @headless.FieldDraft] = Map([]),
+) -> UInt64 {
+  let (session, form) = self.session.open_form(
+    contract~,
+    base_revision?,
+    values~,
+  )
+  self.session = session
+  form
+}
+
+///|
+pub fn BindingDriver::close_form(
+  self : BindingDriver,
+  form_instance_id : UInt64,
+) -> Unit {
+  self.session = self.session.close_form(form_instance_id)
+}
+
+///|
+pub fn BindingDriver::draft(
+  self : BindingDriver,
+  form_instance_id : UInt64,
+) -> @headless.DraftState? {
+  self.session.draft(form_instance_id)
+}
+
+///|
 /// Swap the credentials every subsequent request carries. In-flight requests
-/// keep the headers they were built with; the session's own identity switch is
-/// what cancels them.
+/// keep the headers they were built with; an identity switch is what cancels
+/// them, not a credential swap.
 pub fn BindingDriver::set_credentials(
   self : BindingDriver,
   credentials : Credentials,
@@ -112,22 +164,56 @@ pub fn BindingDriver::set_credentials(
 }
 
 ///|
-/// Live tickets, in increasing order.
+/// Switch identity or tenant, cancelling everything on the wire and clearing
+/// every cached observation. Open drafts are kept, so no typing is lost.
+pub fn BindingDriver::switch_identity(
+  self : BindingDriver,
+  identity : @headless.IntentScope,
+  credentials~ : Credentials = Credentials::none(),
+  now_ms~ : UInt64 = 0UL,
+) -> Array[DriverEvent] {
+  let (session, effects) = self.session.switch_identity(identity)
+  self.session = session
+  self.credentials = credentials
+  self.dispatch(effects, now_ms)
+}
+
+///|
+/// A local revocation event: caches cleared, requests cancelled, identity kept.
+pub fn BindingDriver::revoke_access(
+  self : BindingDriver,
+  now_ms~ : UInt64 = 0UL,
+) -> (@headless.SettleDecision, Array[DriverEvent]) {
+  let (session, decision, effects) = self.session.revoke_access()
+  self.session = session
+  (decision, self.dispatch(effects, now_ms))
+}
+
+///|
+/// Live job ids, in the order they were scheduled.
 pub fn BindingDriver::in_flight(self : BindingDriver) -> Array[Int32] {
   let out : Array[Int32] = []
-  for ticket in self.live {
-    out.push(ticket)
+  for job in self.order {
+    out.push(job)
   }
   out
 }
 
 ///|
-/// Cancel one request. It is dropped from the live snapshot, so the transport
-/// stops it, and a completion that had already been produced for it is
-/// discarded rather than settled.
-pub fn BindingDriver::cancel(self : BindingDriver, ticket : Int32) -> Bool {
-  guard self.jobs.get(ticket) is Some(_) else { return false }
-  self.drop_ticket(ticket)
+/// The transport ticket a job was started under, once it has been started.
+pub fn BindingDriver::ticket_of(self : BindingDriver, job : Int32) -> Int32? {
+  match self.jobs.get(job) {
+    Some(entry) => entry.ticket
+    None => None
+  }
+}
+
+///|
+/// Cancel one request. It leaves the live snapshot, so the transport stops it,
+/// and a completion already produced for it is discarded rather than settled.
+pub fn BindingDriver::cancel(self : BindingDriver, job : Int32) -> Bool {
+  guard self.jobs.get(job) is Some(_) else { return false }
+  self.drop_job(job)
   true
 }
 
@@ -144,8 +230,8 @@ pub fn BindingDriver::edit(
 }
 
 ///|
-/// Freeze and send one write. Returns the session's own outcome unchanged: a
-/// blocked submit mints no key and starts no request.
+/// Freeze and send one write. The session's own outcome is returned unchanged:
+/// a blocked submit mints no key and starts no request.
 pub fn BindingDriver::submit(
   self : BindingDriver,
   form_instance_id : UInt64,
@@ -185,28 +271,19 @@ pub fn BindingDriver::begin_refresh(
   guard self.routes.get(op_name) is Some(route) else {
     return (None, [ReadFailed(op_name~, reason="no route registered")])
   }
-  let (session, query) = self.session.begin_query(op_name~, canonical_query~)
-  self.session = session
-  // A read projects from its canonical query fields; a host with a typed read
-  // passes them through the route like any other operation.
-  match route.project(Json::object({})) {
-    Err(fault) =>
-      // The read never left: nothing to reconcile, and the ticket stays unused
-      // so a later generation still supersedes it.
-      (None, [ReadFailed(op_name~, reason=fault.code)])
-    Ok(request) => {
-      let ticket = self.start(
-        request.with_credentials(self.credentials),
-        now_ms,
-        Read(query~, op_name~, forms=copy_ids(forms)),
-      )
-      (Some(ticket), [])
-    }
+  // Projected before the query is opened: a read that cannot be built must not
+  // leave a generation behind that a later, real read would have to supersede.
+  guard route.project(Json::object({})) is Ok(request) else {
+    return (
+      None,
+      [ReadFailed(op_name~, reason="the read could not be projected")],
+    )
   }
+  self.begin_refresh_with(op_name~, request~, canonical_query~, forms~, now_ms~)
 }
 
 ///|
-/// Start an already-projected read. For a host whose read carries query
+/// Start an already-projected read, for a host whose read carries query
 /// parameters its route cannot derive from an empty object.
 pub fn BindingDriver::begin_refresh_with(
   self : BindingDriver,
@@ -215,49 +292,62 @@ pub fn BindingDriver::begin_refresh_with(
   canonical_query~ : String = "",
   forms~ : Array[UInt64] = [],
   now_ms~ : UInt64 = 0UL,
-) -> (Int32, Array[DriverEvent]) {
+) -> (Int32?, Array[DriverEvent]) {
   let (session, query) = self.session.begin_query(op_name~, canonical_query~)
   self.session = session
-  let ticket = self.start(
+  let job = self.schedule(
     request.with_credentials(self.credentials),
     now_ms,
     Read(query~, op_name~, forms=copy_ids(forms)),
   )
-  (ticket, [])
+  (Some(job), [])
 }
 
 ///|
 /// Hand the transport the full live snapshot and settle at most one completion.
 ///
-/// Requests whose replay delay has not elapsed are left out of the snapshot, so
-/// they are not started yet -- and, by the transport's contract, a ticket the
-/// snapshot omits is cancelled, so a job must stay in `jobs` until it completes.
+/// A job whose replay delay has not elapsed is left out, and is therefore not
+/// started yet. Because the transport's contract reads an omitted ticket as a
+/// cancellation, a started job stays in the snapshot until it completes.
 pub fn BindingDriver::pump(
   self : BindingDriver,
   transport : &HttpTransport,
   now_ms~ : UInt64 = 0UL,
 ) -> Array[DriverEvent] {
   let snapshot : Array[(Int32, OpHttpRequest)] = []
-  for ticket in self.live {
-    guard self.jobs.get(ticket) is Some(job) else { continue }
-    if job.due_ms <= now_ms {
-      snapshot.push((ticket, job.request))
+  for job in self.order {
+    guard self.jobs.get(job) is Some(entry) else { continue }
+    guard entry.due_ms <= now_ms else { continue }
+    let ticket = match entry.ticket {
+      Some(ticket) => ticket
+      None => {
+        let ticket = self.next_ticket
+        self.next_ticket = ticket + 1
+        entry.ticket = Some(ticket)
+        ticket
+      }
     }
+    snapshot.push((ticket, entry.request))
   }
+  // A job that waited out a delay is started after everything already running,
+  // so its ticket is higher -- but it still sits earlier in scheduling order.
+  // The snapshot is by ticket, as the transport requires.
+  snapshot.sort_by((a, b) => a.0 - b.0)
   guard transport.poll(snapshot) is Some((ticket, result)) else { return [] }
   // A completion for a ticket this driver has already dropped belongs to a
   // cancelled request: it settles nothing and clears nothing.
-  guard self.jobs.get(ticket) is Some(job) else { return [] }
-  self.drop_ticket(ticket)
+  guard self.job_for(ticket) is Some(job) else { return [] }
+  guard self.jobs.get(job) is Some(entry) else { return [] }
+  self.drop_job(job)
   let outcome = match result {
     Ok(reply) => Completed(status=reply.status, body=reply.body)
-    Err(reason) => Lost(reason~)
+    Err(error) => TransportOutcome::of_error(error)
   }
-  match job.kind {
+  match entry.kind {
     Write(intent_id~, op_name~) =>
       self.settle_write(intent_id, op_name, outcome, now_ms)
     Read(query~, op_name~, forms~) =>
-      self.land_read(query, op_name, forms, outcome)
+      self.land_read(query, op_name, forms, outcome, now_ms)
   }
 }
 
@@ -272,13 +362,15 @@ fn BindingDriver::settle_write(
   guard self.routes.get(op_name) is Some(route) else {
     return [Unroutable(intent_id~, op_name~)]
   }
-  let (session, decision, effects) = self.session.settle(
-    intent_id,
-    route.settle_signal(outcome),
-  )
+  let signal = route.settle_signal(outcome)
+  let fault = match signal {
+    Faulted(fault~, ..) => Some(fault)
+    _ => None
+  }
+  let (session, decision, effects) = self.session.settle(intent_id, signal)
   self.session = session
   let events = self.dispatch(effects, now_ms)
-  events.push(Settled(intent_id~, decision~))
+  events.push(Settled(intent_id~, decision~, fault~))
   events
 }
 
@@ -295,12 +387,13 @@ fn BindingDriver::land_read(
   op_name : String,
   forms : Array[UInt64],
   outcome : TransportOutcome,
+  now_ms : UInt64,
 ) -> Array[DriverEvent] {
   guard self.routes.get(op_name) is Some(route) else {
     return [ReadFailed(op_name~, reason="no route registered")]
   }
   match outcome {
-    Lost(reason~) => [ReadFailed(op_name~, reason~)]
+    NotSent(reason~) | Lost(reason~) => [ReadFailed(op_name~, reason~)]
     Completed(status~, body~) => {
       let parsed = parse_body(body)
       if status != route.success_status {
@@ -308,10 +401,12 @@ fn BindingDriver::land_read(
         let events : Array[DriverEvent] = []
         if fault.category is (Unauthorized | Forbidden) {
           // Revocation clears the cache and cancels everything on the wire, for
-          // a read exactly as for a write.
+          // a read exactly as for a write -- through `dispatch`, so
+          // `CancelInFlight` actually drops the tickets rather than being
+          // reported and ignored.
           let (session, _, effects) = self.session.revoke_access()
           self.session = session
-          for event in raised(effects) {
+          for event in self.dispatch(effects, now_ms) {
             events.push(event)
           }
         }
@@ -329,8 +424,42 @@ fn BindingDriver::land_read(
       let events = raised(effects)
       events.push(Queried(ticket=query, admission~))
       guard admission is Accepted else { return events }
-      let values = route.fields_of(payload)
+      let observed = route.fields_of(payload)
       for form in forms {
+        guard self.session.draft(form) is Some(draft) else {
+          events.push(
+            RefreshSkipped(form_instance_id=form, reason="no such form"),
+          )
+          continue
+        }
+        let contract = draft.contract()
+        // A refresh that cannot carry a baseline must not land: `absorb_remote`
+        // adopts whatever revision it is handed, so forwarding `None` here would
+        // blank a clean draft's baseline and block its next submit on
+        // `RevisionBaselineMissing`.
+        if revision is None &&
+          contract.revision_pointer is Some(_) &&
+          draft.base_revision is Some(_) {
+          events.push(
+            RefreshSkipped(
+              form_instance_id=form,
+              reason="the read reported no revision and this form is baselined",
+            ),
+          )
+          continue
+        }
+        // Only this operation's own input fields. A response carries keys the
+        // form does not submit -- a revision, a timestamp, a computed total --
+        // and parking them in the draft would send them back on the next submit
+        // or fail normalization outright. A `writeOnly` pointer is dropped too:
+        // a secret never arrives from a read.
+        let values : Map[String, @headless.FieldDraft] = Map([])
+        for pointer, value in observed {
+          if contract.schema_at(pointer) is Some(_) &&
+            !contract.is_write_only(pointer) {
+            values[pointer] = value
+          }
+        }
         let (session, form_effects) = self.session.edit(
           form,
           ResourceRefresh(revision~, values~),
@@ -369,8 +498,8 @@ fn BindingDriver::dispatch(
         }
       }
       CancelInFlight => {
-        for ticket in self.in_flight() {
-          self.drop_ticket(ticket)
+        for job in self.in_flight() {
+          self.drop_job(job)
         }
         out.push(Raised(effect~))
       }
@@ -398,14 +527,14 @@ fn BindingDriver::start_write(
     Err(fault) => {
       // The request was never built, so the write certainly did not happen. The
       // session settles it as the refusal it is and releases the key, rather
-      // than leaving the form locked behind an intent that never went anywhere.
+      // than leaving the form locked behind an intent that went nowhere.
       let (session, decision, effects) = self.session.settle(
         intent_id,
         Faulted(fault~, server_snapshot=None),
       )
       self.session = session
       let events = self.dispatch(effects, now_ms)
-      events.push(Settled(intent_id~, decision~))
+      events.push(Settled(intent_id~, decision~, fault=Some(fault)))
       events
     }
     Ok(request) => {
@@ -416,7 +545,7 @@ fn BindingDriver::start_write(
         request = request.with_idempotency_key(key.as_str())
       }
       ignore(
-        self.start(
+        self.schedule(
           request,
           now_ms + delay_ms,
           Write(intent_id~, op_name=intent.op_name),
@@ -428,29 +557,39 @@ fn BindingDriver::start_write(
 }
 
 ///|
-fn BindingDriver::start(
+fn BindingDriver::schedule(
   self : BindingDriver,
   request : OpHttpRequest,
   due_ms : UInt64,
   kind : JobKind,
 ) -> Int32 {
-  let ticket = self.next_ticket
-  self.next_ticket = ticket + 1
-  self.jobs[ticket] = { request, due_ms, kind, }
-  self.live.push(ticket)
-  ticket
+  let job = self.next_job
+  self.next_job = job + 1
+  self.jobs[job] = { request, due_ms, kind, ticket: None, }
+  self.order.push(job)
+  job
 }
 
 ///|
-fn BindingDriver::drop_ticket(self : BindingDriver, ticket : Int32) -> Unit {
-  self.jobs.remove(ticket)
-  let live : Array[Int32] = []
-  for id in self.live {
-    if id != ticket {
-      live.push(id)
+fn BindingDriver::job_for(self : BindingDriver, ticket : Int32) -> Int32? {
+  for job in self.order {
+    if self.jobs.get(job) is Some(entry) && entry.ticket == Some(ticket) {
+      return Some(job)
     }
   }
-  self.live = live
+  None
+}
+
+///|
+fn BindingDriver::drop_job(self : BindingDriver, job : Int32) -> Unit {
+  self.jobs.remove(job)
+  let order : Array[Int32] = []
+  for id in self.order {
+    if id != job {
+      order.push(id)
+    }
+  }
+  self.order = order
 }
 
 ///|

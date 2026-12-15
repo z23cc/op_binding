@@ -10,8 +10,11 @@
 pub(all) enum FakeReply {
   /// A reply with this status and body, whatever the status means.
   Replied(status~ : Int32, body~ : String)
-  /// No reply at all: a dropped socket, a killed process, an expired deadline.
+  /// The request went out and no reply came back: a dropped socket, a killed
+  /// process, an expired deadline. A write's outcome is unknown from here.
   Dropped(reason~ : String)
+  /// The request never left the client. The write certainly did not happen.
+  Unsendable(reason~ : String)
 }
 
 ///|
@@ -125,10 +128,14 @@ pub struct FakeTransport {
   priv ready : Array[Int32]
   priv mut held : Bool
   priv released : Array[Int32]
+  priv base_url : String
+  priv mut validate_wire : Bool
 }
 
 ///|
-pub fn FakeTransport::new() -> FakeTransport {
+pub fn FakeTransport::new(
+  base_url~ : String = "http://localhost",
+) -> FakeTransport {
   {
     replies: Map([]),
     fallback: Replied(status=200, body="{}"),
@@ -138,12 +145,26 @@ pub fn FakeTransport::new() -> FakeTransport {
     ready: [],
     held: false,
     released: [],
+    base_url,
+    validate_wire: true,
   }
 }
 
 ///|
-/// Script the reply for one ticket. Tickets are allocated by `BindingDriver` in
-/// increasing order from 1.
+/// Stop rendering each request to its wire form before accepting it.
+///
+/// On by default, and worth leaving on: rendering is what makes this transport
+/// reject the same requests the native one does -- a reserved header, a
+/// duplicate name, a non-ASCII value, an oversized body. With it off, a run can
+/// pass here and fail on a socket.
+pub fn FakeTransport::skip_wire_validation(self : FakeTransport) -> Unit {
+  self.validate_wire = false
+}
+
+///|
+/// Script the reply for one ticket. Tickets are allocated by `BindingDriver`
+/// when a job is first handed to the transport; `BindingDriver::ticket_of`
+/// maps a scheduled job to the ticket it started under.
 pub fn FakeTransport::on(
   self : FakeTransport,
   ticket~ : Int32,
@@ -236,6 +257,19 @@ pub impl HttpTransport for FakeTransport with fn poll(self, pending) {
     if !self.started.contains(ticket) {
       self.started.push(ticket)
       self.requests[ticket] = request
+      // Rendered through the same path the native adapter uses, so a request
+      // the real transport would refuse is refused here too -- and refused as
+      // `NotSent`, because it never reached a socket.
+      if self.validate_wire {
+        match request.to_native(base_url=self.base_url) {
+          Err(UnsupportedVerb(verb~)) =>
+            return Some(
+              (ticket, Err(NotSent(reason="\{verb} has no transport mapping."))),
+            )
+          Err(Rejected(reason~)) => return Some((ticket, Err(NotSent(reason~))))
+          Ok(_) => ()
+        }
+      }
       self.ready.push(ticket)
     }
   }
@@ -277,6 +311,7 @@ pub impl HttpTransport for FakeTransport with fn poll(self, pending) {
   match reply {
     Replied(status~, body~) =>
       Some((ticket, Ok(HttpReply::new(status~, body~))))
-    Dropped(reason~) => Some((ticket, Err(reason)))
+    Dropped(reason~) => Some((ticket, Err(Lost(reason~))))
+    Unsendable(reason~) => Some((ticket, Err(NotSent(reason~))))
   }
 }
