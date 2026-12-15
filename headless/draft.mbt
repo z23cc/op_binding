@@ -344,7 +344,10 @@ pub fn DraftState::persistable_snapshot(self : DraftState) -> @json.Json {
     if self.contract.is_write_only(pointer) {
       continue
     }
-    fields[pointer] = draft_to_snapshot_json(self.fields.get(pointer).unwrap())
+    fields[pointer] = self.snapshot_json(
+      self.fields.get(pointer).unwrap(),
+      pointer,
+    )
   }
   Json::object({
     "form_instance_id": Json::string(self.form_instance_id.to_string()),
@@ -384,7 +387,13 @@ pub fn DraftState::diagnostic(self : DraftState) -> @json.Json {
 }
 
 ///|
-fn draft_to_snapshot_json(value : FieldDraft) -> @json.Json {
+/// Snapshot one field. Row children are checked against the schema pointer of
+/// the array's items, so a `writeOnly` field *inside* a row is dropped too.
+fn DraftState::snapshot_json(
+  self : DraftState,
+  value : FieldDraft,
+  pointer : String,
+) -> @json.Json {
   match value {
     Absent => Json::object({ "kind": Json::string("absent") })
     ExplicitNull => Json::object({ "kind": Json::string("explicit_null") })
@@ -397,7 +406,11 @@ fn draft_to_snapshot_json(value : FieldDraft) -> @json.Json {
       for row in rows {
         let fields : Map[String, @json.Json] = Map([])
         for name in row.field_names() {
-          fields[name] = draft_to_snapshot_json(row.field(name).unwrap())
+          let child = pointer + "/-/" + @schema.escape_pointer_token(name)
+          if self.contract.is_write_only(child) {
+            continue
+          }
+          fields[name] = self.snapshot_json(row.field(name).unwrap(), child)
         }
         out.push(
           Json::object({
@@ -414,7 +427,7 @@ fn draft_to_snapshot_json(value : FieldDraft) -> @json.Json {
 ///|
 /// The user's own submit landed. This is the one path on which a dirty draft
 /// re-baselines, because the user explicitly asked for it.
-pub fn DraftState::settle_submitted(
+fn DraftState::settle_submitted(
   self : DraftState,
   revision~ : String?,
 ) -> DraftState {
@@ -465,10 +478,12 @@ pub fn DraftState::apply(
       match self.pending_conflict {
         None => (self, [])
         Some(pending) =>
-          // Any keystroke since the conflict was raised advanced `edit_gen`,
-          // which voids the confirmation the user was looking at.
-          if confirmed_edit_gen != self.edit_gen ||
-            pending.conflict_edit_gen != self.edit_gen {
+          // A keystroke voids the confirmation the user was looking at, not the
+          // conflict itself: the generation the confirmation was minted against
+          // is the whole test, so the user can still decide from the current
+          // state. Comparing against `pending.conflict_edit_gen` instead would
+          // make the conflict permanently unconfirmable after any edit.
+          if confirmed_edit_gen != self.edit_gen {
             (
               self,
               [

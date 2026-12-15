@@ -85,11 +85,22 @@ pub struct ResourceCache {
   next_query_gen : UInt64
   priv entries : Map[ResourceKey, ResourceEntry]
   priv in_flight : Map[UInt64, ResourceKey]
+  // The freshness high-water mark per key, kept apart from `entries` on
+  // purpose: a write-triggered `invalidate` drops the observation but must not
+  // forget which generation already landed, or the reply it superseded would be
+  // admitted afterwards and repopulate the cache with older data.
+  priv admitted_gen : Map[ResourceKey, UInt64]
 }
 
 ///|
 pub fn ResourceCache::new() -> ResourceCache {
-  { epoch: 1UL, next_query_gen: 1UL, entries: Map([]), in_flight: Map([]), }
+  {
+    epoch: 1UL,
+    next_query_gen: 1UL,
+    entries: Map([]),
+    in_flight: Map([]),
+    admitted_gen: Map([]),
+  }
 }
 
 ///|
@@ -134,8 +145,8 @@ pub fn ResourceCache::admit(
   in_flight.remove(ticket.query_gen)
   let cleared = { ..self, in_flight, }
   guard ticket.epoch == self.epoch else { (cleared, DiscardedStaleEpoch) }
-  if self.entries.get(ticket.key) is Some(existing) &&
-    existing.query_gen >= ticket.query_gen {
+  if self.admitted_gen.get(ticket.key) is Some(landed) &&
+    landed >= ticket.query_gen {
     return (cleared, DiscardedLate)
   }
   let entries = copy_map(self.entries)
@@ -146,7 +157,9 @@ pub fn ResourceCache::admit(
     revision,
     value,
   }
-  ({ ..cleared, entries, }, Accepted)
+  let admitted_gen = copy_map(self.admitted_gen)
+  admitted_gen[ticket.key] = ticket.query_gen
+  ({ ..cleared, entries, admitted_gen, }, Accepted)
 }
 
 ///|
@@ -159,6 +172,8 @@ pub fn ResourceCache::invalidate(
   for key in keys {
     entries.remove(key)
   }
+  // `admitted_gen` deliberately survives: the re-read is a *newer* generation,
+  // and any reply older than the one already admitted stays discardable.
   { ..self, entries, }
 }
 
@@ -173,5 +188,8 @@ pub fn ResourceCache::clear_for_new_epoch(
     next_query_gen: self.next_query_gen,
     entries: Map([]),
     in_flight: Map([]),
+    // Safe to forget here, unlike on `invalidate`: every ticket issued before
+    // this point carries the old epoch and is refused on that ground alone.
+    admitted_gen: Map([]),
   }
 }

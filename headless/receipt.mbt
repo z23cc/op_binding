@@ -74,7 +74,9 @@ pub fn ReceiptLedger::for_intent(
 }
 
 ///|
-/// True once a receipt failed to decode. While halted, this form's writes stop.
+/// True once any receipt failed to decode. The halt is session-wide, not
+/// per-form: while it stands no form may submit, because the undecodable record
+/// must be reconciled before more state is put at risk.
 pub fn ReceiptLedger::is_halted(self : ReceiptLedger) -> Bool {
   self.halted is Some(_)
 }
@@ -86,7 +88,7 @@ pub fn ReceiptLedger::halted(self : ReceiptLedger) -> HaltedReceipt? {
 
 ///|
 /// Record a decoded receipt.
-pub fn ReceiptLedger::record(
+fn ReceiptLedger::record(
   self : ReceiptLedger,
   intent_id~ : UInt64,
   op_name~ : String,
@@ -115,7 +117,7 @@ pub fn ReceiptLedger::record(
 ///|
 /// Halt on an undecodable historical receipt: keep the original payload, route
 /// the user to reconciliation, and never re-key the write.
-pub fn ReceiptLedger::halt_on_decode_failure(
+fn ReceiptLedger::halt_on_decode_failure(
   self : ReceiptLedger,
   intent_id~ : UInt64,
   op_name~ : String,

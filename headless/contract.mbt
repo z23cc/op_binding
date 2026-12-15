@@ -89,12 +89,27 @@ pub fn OpContract::write_only_pointers(self : OpContract) -> Array[String] {
 ///|
 /// True when `pointer`, or any ancestor of it, is `writeOnly`.
 pub fn OpContract::is_write_only(self : OpContract, pointer : String) -> Bool {
+  // A schema records array items under `/-`, while a live draft pointer carries
+  // a row index, so `/rows/0/secret` must still match `/rows/-/secret`.
+  let schema_shaped = normalize_array_tokens(pointer)
   for prefix in self.write_only_pointers {
-    if pointer_covers(prefix, pointer) {
+    if pointer_covers(prefix, pointer) || pointer_covers(prefix, schema_shaped) {
       return true
     }
   }
   false
+}
+
+///|
+fn normalize_array_tokens(pointer : String) -> String {
+  guard pointer.has_prefix("/") else { return pointer }
+  let out = StringBuilder()
+  for token in pointer[1:].split("/") {
+    let text = token.to_owned()
+    out.write_string("/")
+    out.write_string(if is_all_digits(text) { "-" } else { text })
+  }
+  out.to_string()
 }
 
 ///|

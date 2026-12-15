@@ -69,6 +69,9 @@ pub struct FrozenIntent {
   contract_rev : String
   effect : @spec.Effect
   base_revision : String?
+  /// The draft generation this submit froze. A later receipt may only
+  /// re-baseline the draft while it still stands at this generation.
+  submitted_edit_gen : UInt64
   request_seq : UInt64
   status : IntentStatus
   attempts : Int32
@@ -177,13 +180,14 @@ pub fn IntentLedger::blocking_intent(
 ///|
 /// Freeze a new intent. The key is minted here and nowhere else, after
 /// normalization has already succeeded.
-pub fn IntentLedger::freeze(
+fn IntentLedger::freeze(
   self : IntentLedger,
   form_instance_id~ : UInt64,
   scope~ : IntentScope,
   contract~ : OpContract,
   canonical_json~ : @json.Json,
   base_revision~ : String?,
+  submitted_edit_gen~ : UInt64,
   replay_key~ : ReplayKey?,
 ) -> (IntentLedger, FrozenIntent) {
   let intent = {
@@ -194,6 +198,7 @@ pub fn IntentLedger::freeze(
     contract_rev: contract.contract_rev,
     effect: contract.effect,
     base_revision,
+    submitted_edit_gen,
     request_seq: self.next_request_seq,
     status: Prepared,
     attempts: 0,
@@ -225,7 +230,7 @@ fn IntentLedger::replace(
 
 ///|
 /// Record a status change. Returns the ledger unchanged for an unknown id.
-pub fn IntentLedger::set_status(
+fn IntentLedger::set_status(
   self : IntentLedger,
   intent_id : UInt64,
   status : IntentStatus,
@@ -238,7 +243,7 @@ pub fn IntentLedger::set_status(
 
 ///|
 /// Count one more attempt under the *same* key.
-pub fn IntentLedger::count_attempt(
+fn IntentLedger::count_attempt(
   self : IntentLedger,
   intent_id : UInt64,
 ) -> IntentLedger {

@@ -98,7 +98,6 @@ pub fn DraftState::is_locked(Self) -> Bool
 pub fn DraftState::new(form_instance_id~ : UInt64, contract~ : OpContract, base_revision? : String, values? : Map[String, FieldDraft]) -> Self
 pub fn DraftState::pending_conflict(Self) -> PendingConflict?
 pub fn DraftState::persistable_snapshot(Self) -> @json.Json
-pub fn DraftState::settle_submitted(Self, revision~ : String?) -> Self
 pub fn DraftState::to_input_json(Self) -> Result[@json.Json, Array[@schema.FieldError]]
 pub fn DraftState::validate(Self) -> ValidationGate
 
@@ -132,6 +131,7 @@ pub struct FrozenIntent {
   contract_rev : String
   effect : @spec.Effect
   base_revision : String?
+  submitted_edit_gen : UInt64
   request_seq : UInt64
   status : IntentStatus
   attempts : Int32
@@ -157,12 +157,9 @@ pub struct IntentLedger {
   // private fields
 }
 pub fn IntentLedger::blocking_intent(Self, form_instance_id~ : UInt64, op_name~ : String) -> FrozenIntent?
-pub fn IntentLedger::count_attempt(Self, UInt64) -> Self
-pub fn IntentLedger::freeze(Self, form_instance_id~ : UInt64, scope~ : IntentScope, contract~ : OpContract, canonical_json~ : @json.Json, base_revision~ : String?, replay_key~ : ReplayKey?) -> (Self, FrozenIntent)
 pub fn IntentLedger::get(Self, UInt64) -> FrozenIntent?
 pub fn IntentLedger::intent_ids(Self) -> Array[UInt64]
 pub fn IntentLedger::new() -> Self
-pub fn IntentLedger::set_status(Self, UInt64, IntentStatus) -> Self
 
 #derive(Eq, @debug.Debug)
 pub struct IntentScope {
@@ -209,6 +206,7 @@ pub(all) enum NoticeKind {
   KeyBoundToOtherArguments(op_name~ : String)
   AccessRevoked
   ReceiptDecodeHalted(intent_id~ : UInt64)
+  StaleReconcileIgnored(intent_id~ : UInt64)
   ValidationFailed(Array[@schema.FieldError])
   SubmitBlocked(BlockReason)
   StaleResponseDiscarded(op_name~ : String)
@@ -261,11 +259,9 @@ pub struct ReceiptLedger {
   // private fields
 }
 pub fn ReceiptLedger::for_intent(Self, UInt64) -> ReceiptRecord?
-pub fn ReceiptLedger::halt_on_decode_failure(Self, intent_id~ : UInt64, op_name~ : String, raw_payload~ : @json.Json, errors~ : Array[@schema.FieldError]) -> Self
 pub fn ReceiptLedger::halted(Self) -> HaltedReceipt?
 pub fn ReceiptLedger::is_halted(Self) -> Bool
 pub fn ReceiptLedger::new() -> Self
-pub fn ReceiptLedger::record(Self, intent_id~ : UInt64, op_name~ : String, contract_rev~ : String, decoded_output~ : @json.Json) -> (Self, ReceiptRecord)
 pub fn ReceiptLedger::records(Self) -> Array[ReceiptRecord]
 
 pub struct ReceiptRecord {
@@ -367,6 +363,7 @@ pub(all) enum SettleDecision {
   AccessRevoked
   Rejected(code~ : String)
   UnknownIntent(intent_id~ : UInt64)
+  StaleIntent(intent_id~ : UInt64)
 }
 
 pub(all) enum SubmitOutcome {

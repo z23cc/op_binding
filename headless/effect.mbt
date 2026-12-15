@@ -43,6 +43,8 @@ pub(all) enum NoticeKind {
   /// A historical receipt failed to decode; the record is kept verbatim and no
   /// further writes are issued for it.
   ReceiptDecodeHalted(intent_id~ : UInt64)
+  /// A reconciliation exit arrived for an intent that is no longer frozen.
+  StaleReconcileIgnored(intent_id~ : UInt64)
   /// Local validation refused the submit.
   ValidationFailed(Array[@schema.FieldError])
   /// The submit never left the client.
