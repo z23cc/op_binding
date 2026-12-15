@@ -1,0 +1,388 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/op_binding/headless"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct BindingSession {
+  identity : IntentScope
+  config : SessionConfig
+  intents : IntentLedger
+  receipts : ReceiptLedger
+  resources : ResourceCache
+  next_form_instance_id : UInt64
+  // private fields
+}
+pub fn BindingSession::apply_query_response(Self, QueryTicket, value~ : @json.Json, revision? : String) -> (Self, QueryAdmission, Array[Effect])
+pub fn BindingSession::begin_query(Self, op_name~ : String, canonical_query? : String) -> (Self, QueryTicket)
+pub fn BindingSession::close_form(Self, UInt64) -> Self
+pub fn BindingSession::draft(Self, UInt64) -> DraftState?
+pub fn BindingSession::edit(Self, UInt64, DraftEvent) -> (Self, Array[Effect])
+pub fn BindingSession::halt_on_receipt_decode_failure(Self, intent_id~ : UInt64, raw_payload~ : @json.Json, errors~ : Array[@schema.FieldError]) -> (Self, Array[Effect])
+pub fn BindingSession::invalidate_resources(Self, Array[ResourceKey]) -> (Self, Array[Effect])
+pub fn BindingSession::keys_issued_count(Self) -> Int32
+pub fn BindingSession::new(identity~ : IntentScope, keys~ : KeyMint, config? : SessionConfig) -> Self
+pub fn BindingSession::open_form(Self, contract~ : OpContract, base_revision? : String, values? : Map[String, FieldDraft]) -> (Self, UInt64)
+pub fn BindingSession::open_form_ids(Self) -> Array[UInt64]
+pub fn BindingSession::resolve(Self, UInt64, ReconcileAction) -> (Self, Array[Effect])
+pub fn BindingSession::revoke_access(Self) -> (Self, SettleDecision, Array[Effect])
+pub fn BindingSession::settle(Self, UInt64, ResponseSignal) -> (Self, SettleDecision, Array[Effect])
+pub fn BindingSession::submit(Self, UInt64) -> (Self, SubmitOutcome, Array[Effect])
+pub fn BindingSession::switch_identity(Self, IntentScope) -> (Self, Array[Effect])
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BlockReason {
+  MissingRequiredField(pointer~ : String)
+  RevisionBaselineMissing(pointer~ : String)
+  ComposingInProgress(pointer~ : String)
+  PendingConflictUnresolved
+  ReconcileLockHeld(intent_id~ : UInt64)
+  ReceiptLedgerHalted(intent_id~ : UInt64)
+  NormalizationFailed(Array[@schema.FieldError])
+  KeyMintFailed(KeyFault)
+  UnknownForm(form_instance_id~ : UInt64)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ConflictAction {
+  ReloadFromServer
+  KeepLocalDraft
+}
+
+pub(all) enum DraftEvent {
+  EditField(pointer~ : String, value~ : FieldDraft)
+  CompositionStart(pointer~ : String)
+  CompositionUpdate(pointer~ : String, value~ : FieldDraft)
+  CompositionCommit(pointer~ : String, value~ : FieldDraft)
+  CompositionCancel(pointer~ : String, value~ : FieldDraft)
+  ResourceRefresh(revision~ : String?, values~ : Map[String, FieldDraft])
+  ReceiptApply(received_at_seq~ : UInt64, revision~ : String?, values~ : Map[String, FieldDraft])
+  ConflictDetected(intent_id~ : UInt64?, server_snapshot~ : ServerSnapshot)
+  ConfirmConflict(action~ : ConflictAction, confirmed_edit_gen~ : UInt64)
+  DismissConflict
+}
+
+#derive(Eq)
+pub struct DraftRow {
+  row_id : String
+  // private fields
+}
+pub fn DraftRow::field(Self, String) -> FieldDraft?
+pub fn DraftRow::field_names(Self) -> Array[String]
+pub fn DraftRow::new(row_id~ : String, fields~ : Map[String, FieldDraft]) -> Self?
+
+pub struct DraftState {
+  form_instance_id : UInt64
+  base_revision : String?
+  edit_gen : UInt64
+  dirty : Bool
+  // private fields
+}
+pub fn DraftState::apply(Self, DraftEvent) -> (Self, Array[Effect])
+pub fn DraftState::composing_pointers(Self) -> Array[String]
+pub fn DraftState::contract(Self) -> OpContract
+pub fn DraftState::diagnostic(Self) -> @json.Json
+pub fn DraftState::field(Self, String) -> FieldDraft?
+pub fn DraftState::field_pointers(Self) -> Array[String]
+pub fn DraftState::is_composing(Self) -> Bool
+pub fn DraftState::is_locked(Self) -> Bool
+pub fn DraftState::new(form_instance_id~ : UInt64, contract~ : OpContract, base_revision? : String, values? : Map[String, FieldDraft]) -> Self
+pub fn DraftState::pending_conflict(Self) -> PendingConflict?
+pub fn DraftState::persistable_snapshot(Self) -> @json.Json
+pub fn DraftState::settle_submitted(Self, revision~ : String?) -> Self
+pub fn DraftState::to_input_json(Self) -> Result[@json.Json, Array[@schema.FieldError]]
+pub fn DraftState::validate(Self) -> ValidationGate
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Effect {
+  SendIntent(intent_id~ : UInt64)
+  ReplayIntent(intent_id~ : UInt64, after_ms~ : Int32?)
+  CancelInFlight
+  ClearResources
+  RefetchResources(Array[ResourceKey])
+  FocusField(pointer~ : String)
+  Notice(NoticeKind)
+}
+
+#derive(Eq)
+pub(all) enum FieldDraft {
+  Absent
+  ExplicitNull
+  RawText(String)
+  Bool(Bool)
+  Rows(Array[DraftRow])
+}
+pub fn FieldDraft::kind_label(Self) -> String
+pub fn FieldDraft::text(Self) -> String?
+
+pub struct FrozenIntent {
+  intent_id : UInt64
+  form_instance_id : UInt64
+  scope : IntentScope
+  op_name : String
+  contract_rev : String
+  effect : @spec.Effect
+  base_revision : String?
+  request_seq : UInt64
+  status : IntentStatus
+  attempts : Int32
+  // private fields
+}
+pub fn FrozenIntent::canonical_json(Self) -> @json.Json
+pub fn FrozenIntent::diagnostic(Self) -> @json.Json
+pub fn FrozenIntent::is_pending(Self) -> Bool
+pub fn FrozenIntent::is_read(Self) -> Bool
+pub fn FrozenIntent::replay_key(Self) -> ReplayKey?
+
+pub struct HaltedReceipt {
+  intent_id : UInt64
+  op_name : String
+  errors : Array[@schema.FieldError]
+  // private fields
+}
+pub fn HaltedReceipt::raw_payload(Self) -> @json.Json
+
+pub struct IntentLedger {
+  next_intent_id : UInt64
+  next_request_seq : UInt64
+  // private fields
+}
+pub fn IntentLedger::blocking_intent(Self, form_instance_id~ : UInt64, op_name~ : String) -> FrozenIntent?
+pub fn IntentLedger::count_attempt(Self, UInt64) -> Self
+pub fn IntentLedger::freeze(Self, form_instance_id~ : UInt64, scope~ : IntentScope, contract~ : OpContract, canonical_json~ : @json.Json, base_revision~ : String?, replay_key~ : ReplayKey?) -> (Self, FrozenIntent)
+pub fn IntentLedger::get(Self, UInt64) -> FrozenIntent?
+pub fn IntentLedger::intent_ids(Self) -> Array[UInt64]
+pub fn IntentLedger::new() -> Self
+pub fn IntentLedger::set_status(Self, UInt64, IntentStatus) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct IntentScope {
+  service_origin : String
+  tenant : String
+  subject : String
+}
+pub fn IntentScope::new(service_origin~ : String, tenant~ : String, subject~ : String) -> Self
+pub fn IntentScope::resource_key(Self, op_name~ : String, canonical_query~ : String) -> ResourceKey
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IntentStatus {
+  Prepared
+  InFlight
+  Succeeded
+  Refused(code~ : String)
+  ConflictRefused
+  PendingReconcile(reason~ : ReconcileReason)
+  KeyCollided
+  Abandoned
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum KeyFault {
+  EmptyKey
+  DuplicateKey
+  UnsafeKeyChars
+}
+
+pub struct KeyMint {
+  // private fields
+}
+pub fn KeyMint::has_issued(Self, String) -> Bool
+pub fn KeyMint::issued_count(Self) -> Int32
+pub fn KeyMint::mint(Self) -> Result[(Self, ReplayKey), KeyFault]
+pub fn KeyMint::new(&ReplayKeySource) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NoticeKind {
+  RemoteUpdated(revision~ : String?)
+  ConflictPending(conflict_edit_gen~ : UInt64)
+  StaleConfirmationIgnored(confirmed_edit_gen~ : UInt64, edit_gen~ : UInt64)
+  ReconcilePending(op_name~ : String, reconcile_ops~ : Array[String])
+  KeyBoundToOtherArguments(op_name~ : String)
+  AccessRevoked
+  ReceiptDecodeHalted(intent_id~ : UInt64)
+  ValidationFailed(Array[@schema.FieldError])
+  SubmitBlocked(BlockReason)
+  StaleResponseDiscarded(op_name~ : String)
+  MalformedEdit(pointer~ : String, reason~ : String)
+}
+
+pub struct OpContract {
+  op_name : String
+  contract_rev : String
+  effect : @spec.Effect
+  replay : @spec.ReplayPolicy
+  reconcile_ops : Array[String]
+  revision_pointer : String?
+  conflict_codes : Array[String]
+  // private fields
+}
+pub fn OpContract::input_schema(Self) -> @json.Json
+pub fn OpContract::is_conflict_code(Self, String) -> Bool
+pub fn OpContract::is_required(Self, String) -> Bool
+pub fn OpContract::is_write_only(Self, String) -> Bool
+pub fn OpContract::normalize(Self, @json.Json) -> Result[@json.Json, Array[@schema.FieldError]]
+pub fn[I, O, E] OpContract::of_spec(@spec.OpSpec[I, O, E], contract_rev~ : String, revision_pointer? : String, conflict_codes? : Array[String]) -> Self
+pub fn OpContract::redact(Self, @json.Json) -> @json.Json
+pub fn OpContract::required_pointers(Self) -> Array[String]
+pub fn OpContract::schema_at(Self, String) -> @json.Json?
+pub fn OpContract::write_only_pointers(Self) -> Array[String]
+
+pub struct PendingConflict {
+  conflict_edit_gen : UInt64
+  intent_id : UInt64?
+  server_snapshot : ServerSnapshot
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum QueryAdmission {
+  Accepted
+  DiscardedLate
+  DiscardedStaleEpoch
+}
+
+#derive(Eq, @debug.Debug)
+pub struct QueryTicket {
+  key : ResourceKey
+  query_gen : UInt64
+  epoch : UInt64
+}
+
+pub struct ReceiptLedger {
+  next_received_at_seq : UInt64
+  // private fields
+}
+pub fn ReceiptLedger::for_intent(Self, UInt64) -> ReceiptRecord?
+pub fn ReceiptLedger::halt_on_decode_failure(Self, intent_id~ : UInt64, op_name~ : String, raw_payload~ : @json.Json, errors~ : Array[@schema.FieldError]) -> Self
+pub fn ReceiptLedger::halted(Self) -> HaltedReceipt?
+pub fn ReceiptLedger::is_halted(Self) -> Bool
+pub fn ReceiptLedger::new() -> Self
+pub fn ReceiptLedger::record(Self, intent_id~ : UInt64, op_name~ : String, contract_rev~ : String, decoded_output~ : @json.Json) -> (Self, ReceiptRecord)
+pub fn ReceiptLedger::records(Self) -> Array[ReceiptRecord]
+
+pub struct ReceiptRecord {
+  intent_id : UInt64
+  op_name : String
+  contract_rev : String
+  received_at_seq : UInt64
+  // private fields
+}
+pub fn ReceiptRecord::decoded_output(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ReconcileAction {
+  ReplaySameKey
+  MarkReconciled
+  Abandon
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ReconcileReason {
+  OutcomeUnknown(code~ : String)
+  ResponseLost
+  OutputUndecodable
+}
+
+#derive(Eq)
+pub struct ReplayKey {
+  // private fields
+}
+pub fn ReplayKey::as_str(Self) -> String
+
+pub struct ResourceCache {
+  epoch : UInt64
+  next_query_gen : UInt64
+  // private fields
+}
+pub fn ResourceCache::admit(Self, QueryTicket, value~ : @json.Json, revision? : String) -> (Self, QueryAdmission)
+pub fn ResourceCache::begin_query(Self, ResourceKey) -> (Self, QueryTicket)
+pub fn ResourceCache::clear_for_new_epoch(Self) -> Self
+pub fn ResourceCache::get(Self, ResourceKey) -> ResourceEntry?
+pub fn ResourceCache::in_flight_count(Self) -> Int32
+pub fn ResourceCache::invalidate(Self, Array[ResourceKey]) -> Self
+pub fn ResourceCache::length(Self) -> Int32
+pub fn ResourceCache::new() -> Self
+
+pub struct ResourceEntry {
+  key : ResourceKey
+  query_gen : UInt64
+  epoch : UInt64
+  revision : String?
+  // private fields
+}
+pub fn ResourceEntry::value(Self) -> @json.Json
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct ResourceKey {
+  service_origin : String
+  tenant : String
+  subject : String
+  op_name : String
+  canonical_query : String
+}
+pub fn ResourceKey::new(service_origin~ : String, tenant~ : String, subject~ : String, op_name~ : String, canonical_query~ : String) -> Self
+
+pub(all) enum ResponseSignal {
+  Succeeded(output~ : @json.Json, revision~ : String?, invalidates~ : Array[ResourceKey])
+  Faulted(fault~ : @spec.Fault, server_snapshot~ : ServerSnapshot?)
+  ResponseLost
+  OutputDecodeFailed(errors~ : Array[@schema.FieldError])
+}
+
+pub struct SequenceKeySource {
+  // private fields
+}
+pub fn SequenceKeySource::new(prefix~ : String) -> Self
+pub impl ReplayKeySource for SequenceKeySource
+
+pub struct ServerSnapshot {
+  revision : String?
+  // private fields
+}
+pub fn ServerSnapshot::field(Self, String) -> FieldDraft?
+pub fn ServerSnapshot::new(revision? : String, values~ : Map[String, FieldDraft]) -> Self
+
+pub struct SessionConfig {
+  max_in_flight_retries : Int32
+}
+pub fn SessionConfig::new(max_in_flight_retries? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SettleDecision {
+  Committed(received_at_seq~ : UInt64)
+  FrozenForReconcile(intent_id~ : UInt64, reconcile_ops~ : Array[String])
+  RetrySameKey(intent_id~ : UInt64, after_ms~ : Int32?)
+  RetryBudgetExhausted(intent_id~ : UInt64)
+  KeyBoundToOtherArguments(intent_id~ : UInt64)
+  RevisionConflict(intent_id~ : UInt64, conflict_edit_gen~ : UInt64)
+  FieldErrors(Array[@schema.FieldError])
+  AccessRevoked
+  Rejected(code~ : String)
+  UnknownIntent(intent_id~ : UInt64)
+}
+
+pub(all) enum SubmitOutcome {
+  Submitted(intent_id~ : UInt64)
+  Blocked(BlockReason)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ValidationGate {
+  SuppressedWhileComposing(Array[String])
+  Checked(Array[@schema.FieldError])
+}
+
+// Type aliases
+
+// Traits
+pub(open) trait ReplayKeySource {
+  fn next_key(Self) -> String
+}

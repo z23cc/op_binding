@@ -1,0 +1,277 @@
+// The operation description a form instance locks at init time.
+//
+// A server catalog refresh must never hot-swap the description a user is
+// editing against, so `OpContract` is an immutable snapshot taken once. The
+// normalizing decoder (including `Schema::refine`) is captured as a closure, so
+// nothing in this package is generic over the operation's input type and the
+// state machine stays free of `z23cc/webbit/core`.
+
+///|
+/// A frozen, non-generic view of one `@spec.OpSpec`.
+pub struct OpContract {
+  op_name : String
+  contract_rev : String
+  effect : @spec.Effect
+  replay : @spec.ReplayPolicy
+  reconcile_ops : Array[String]
+  /// Pointer carrying the optimistic-concurrency baseline, e.g.
+  /// `"/expected_revision"`. When set and required, a submit with no baseline
+  /// is blocked locally instead of reaching the server.
+  revision_pointer : String?
+  /// Fault codes this operation uses to report an optimistic-lock conflict.
+  conflict_codes : Array[String]
+  priv input_schema : @json.Json
+  priv required_pointers : Set[String]
+  priv write_only_pointers : Set[String]
+  priv normalize : (@json.Json) -> Result[@json.Json, Array[@schema.FieldError]]
+  priv redact_decoded : (@json.Json) -> @json.Json?
+}
+
+///|
+/// Freeze `spec` into a contract. `contract_rev` is supplied by the host (the
+/// catalog revision or a schema digest) because `OpSpec` does not carry one.
+pub fn[I, O, E] OpContract::of_spec(
+  spec : @spec.OpSpec[I, O, E],
+  contract_rev~ : String,
+  revision_pointer? : String,
+  conflict_codes~ : Array[String] = ["revision_conflict"],
+) -> OpContract {
+  let input_schema = spec.input.json_schema()
+  let required_pointers : Set[String] = Set([])
+  collect_required_pointers(input_schema, "", required_pointers)
+  let write_only_pointers : Set[String] = Set([])
+  collect_write_only_pointers(input_schema, "", write_only_pointers)
+  {
+    op_name: spec.name,
+    contract_rev,
+    effect: spec.effect,
+    replay: spec.replay,
+    reconcile_ops: spec.reconcile_ops,
+    revision_pointer,
+    conflict_codes,
+    input_schema,
+    required_pointers,
+    write_only_pointers,
+    normalize: raw => {
+      match spec.input.decode(raw) {
+        Ok(value) => Ok(spec.input.encode(value))
+        Err(errors) => Err(errors)
+      }
+    },
+    redact_decoded: raw => {
+      match spec.input.decode(raw) {
+        Ok(value) => Some(spec.input.redact(value))
+        Err(_) => None
+      }
+    },
+  }
+}
+
+///|
+/// The locked JSON Schema of this operation's input.
+pub fn OpContract::input_schema(self : OpContract) -> @json.Json {
+  self.input_schema
+}
+
+///|
+/// Required pointers declared by the locked schema, in RFC 6901 form.
+pub fn OpContract::required_pointers(self : OpContract) -> Array[String] {
+  sorted_pointers(self.required_pointers)
+}
+
+///|
+/// Pointers whose values are `writeOnly`; a `writeOnly` object makes every
+/// descendant `writeOnly` too.
+pub fn OpContract::write_only_pointers(self : OpContract) -> Array[String] {
+  sorted_pointers(self.write_only_pointers)
+}
+
+///|
+/// True when `pointer`, or any ancestor of it, is `writeOnly`.
+pub fn OpContract::is_write_only(self : OpContract, pointer : String) -> Bool {
+  for prefix in self.write_only_pointers {
+    if pointer_covers(prefix, pointer) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Resolve the locked schema node addressed by an RFC 6901 `pointer`, so raw
+/// text is coerced with the same property schema the server will decode with.
+pub fn OpContract::schema_at(
+  self : OpContract,
+  pointer : String,
+) -> @json.Json? {
+  let mut node = @schema.unwrap_nullable_schema(self.input_schema)
+  if pointer == "" {
+    return Some(node)
+  }
+  guard pointer.has_prefix("/") else { return None }
+  for token in pointer[1:].split("/") {
+    let key = unescape_pointer_token(token.to_owned())
+    guard node is Object(fields) else { return None }
+    let next = if key == "-" || is_all_digits(key) {
+      fields.get("items")
+    } else {
+      match fields.get("properties") {
+        Some(Object(props)) => props.get(key)
+        _ => None
+      }
+    }
+    guard next is Some(child) else { return None }
+    node = @schema.unwrap_nullable_schema(child)
+  }
+  Some(node)
+}
+
+///|
+fn unescape_pointer_token(token : String) -> String {
+  token.replace_all(old="~1", new="/").replace_all(old="~0", new="~")
+}
+
+///|
+fn is_all_digits(token : String) -> Bool {
+  if token == "" {
+    return false
+  }
+  for c in token {
+    if c < '0' || c > '9' {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// True when the locked schema requires `pointer`.
+pub fn OpContract::is_required(self : OpContract, pointer : String) -> Bool {
+  self.required_pointers.contains(pointer)
+}
+
+///|
+/// True when `code` is one of this operation's optimistic-lock conflict codes.
+pub fn OpContract::is_conflict_code(self : OpContract, code : String) -> Bool {
+  self.conflict_codes.contains(code)
+}
+
+///|
+/// Decode `raw` through the locked schema (running every `refine`) and re-encode
+/// it, yielding the canonical JSON a submit freezes.
+pub fn OpContract::normalize(
+  self : OpContract,
+  raw : @json.Json,
+) -> Result[@json.Json, Array[@schema.FieldError]] {
+  (self.normalize)(raw)
+}
+
+///|
+/// A diagnostics-safe view of `raw`: the schema's own redaction when `raw`
+/// decodes, else a pointer-driven redaction that still removes every
+/// `writeOnly` value.
+pub fn OpContract::redact(self : OpContract, raw : @json.Json) -> @json.Json {
+  match (self.redact_decoded)(raw) {
+    Some(redacted) => redacted
+    None => self.redact_by_pointer(raw, "")
+  }
+}
+
+///|
+fn OpContract::redact_by_pointer(
+  self : OpContract,
+  node : @json.Json,
+  pointer : String,
+) -> @json.Json {
+  if self.is_write_only(pointer) {
+    return Json::string("[REDACTED]")
+  }
+  match node {
+    Object(fields) => {
+      let out : Map[String, @json.Json] = Map([])
+      for key, value in fields {
+        let child = pointer + "/" + @schema.escape_pointer_token(key)
+        out[key] = self.redact_by_pointer(value, child)
+      }
+      Json::object(out)
+    }
+    Array(items) => {
+      let out : Array[@json.Json] = []
+      for index, value in items {
+        out.push(
+          self.redact_by_pointer(value, pointer + "/" + index.to_string()),
+        )
+      }
+      Json::array(out)
+    }
+    other => other
+  }
+}
+
+///|
+fn sorted_pointers(src : Set[String]) -> Array[String] {
+  let out : Array[String] = []
+  for pointer in src {
+    out.push(pointer)
+  }
+  out.sort()
+  out
+}
+
+///|
+/// Walk a JSON Schema collecting pointers listed in each node's `required`.
+fn collect_required_pointers(
+  node : @json.Json,
+  pointer : String,
+  out : Set[String],
+) -> Unit {
+  guard @schema.unwrap_nullable_schema(node) is Object(fields) else { return }
+  if fields.get("required") is Some(Array(names)) {
+    for name in names {
+      if name is String(key) {
+        out.insert(pointer + "/" + @schema.escape_pointer_token(key))
+      }
+    }
+  }
+  if fields.get("properties") is Some(Object(props)) {
+    for key, child in props {
+      collect_required_pointers(
+        child,
+        pointer + "/" + @schema.escape_pointer_token(key),
+        out,
+      )
+    }
+  }
+  if fields.get("items") is Some(child) {
+    collect_required_pointers(child, pointer + "/-", out)
+  }
+}
+
+///|
+/// Walk a JSON Schema collecting `writeOnly` pointers. A `writeOnly` node is
+/// recorded and its subtree is not walked further: `OpContract::is_write_only`
+/// already treats every descendant of a recorded pointer as secret.
+fn collect_write_only_pointers(
+  node : @json.Json,
+  pointer : String,
+  out : Set[String],
+) -> Unit {
+  let unwrapped = @schema.unwrap_nullable_schema(node)
+  guard unwrapped is Object(fields) else { return }
+  if fields.get("writeOnly") is Some(True) {
+    out.insert(pointer)
+    return
+  }
+  if fields.get("properties") is Some(Object(props)) {
+    for key, child in props {
+      collect_write_only_pointers(
+        child,
+        pointer + "/" + @schema.escape_pointer_token(key),
+        out,
+      )
+    }
+  }
+  if fields.get("items") is Some(child) {
+    collect_write_only_pointers(child, pointer + "/-", out)
+  }
+}

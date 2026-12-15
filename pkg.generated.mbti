@@ -1,6 +1,10 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "z23cc/op_binding"
 
+import {
+  "z23cc/op_binding/headless",
+}
+
 // Values
 pub fn op_binding_version() -> String
 
@@ -9,5 +13,76 @@ pub fn op_binding_version() -> String
 // Types and methods
 
 // Type aliases
+pub using @headless {type BindingSession}
+
+pub using @headless {type BlockReason}
+
+pub using @headless {type ConflictAction}
+
+pub using @headless {type DraftEvent}
+
+pub using @headless {type DraftRow}
+
+pub using @headless {type DraftState}
+
+pub using @headless {type Effect}
+
+pub using @headless {type FieldDraft}
+
+pub using @headless {type FrozenIntent}
+
+pub using @headless {type HaltedReceipt}
+
+pub using @headless {type IntentLedger}
+
+pub using @headless {type IntentScope}
+
+pub using @headless {type IntentStatus}
+
+pub using @headless {type KeyFault}
+
+pub using @headless {type KeyMint}
+
+pub using @headless {type NoticeKind}
+
+pub using @headless {type OpContract}
+
+pub using @headless {type PendingConflict}
+
+pub using @headless {type QueryAdmission}
+
+pub using @headless {type QueryTicket}
+
+pub using @headless {type ReceiptLedger}
+
+pub using @headless {type ReceiptRecord}
+
+pub using @headless {type ReconcileAction}
+
+pub using @headless {type ReconcileReason}
+
+pub using @headless {type ReplayKey}
+
+pub using @headless {type ResourceCache}
+
+pub using @headless {type ResourceEntry}
+
+pub using @headless {type ResourceKey}
+
+pub using @headless {type ResponseSignal}
+
+pub using @headless {type SequenceKeySource}
+
+pub using @headless {type ServerSnapshot}
+
+pub using @headless {type SessionConfig}
+
+pub using @headless {type SettleDecision}
+
+pub using @headless {type SubmitOutcome}
+
+pub using @headless {type ValidationGate}
+
+pub using @headless {trait ReplayKeySource}
 
 // Traits

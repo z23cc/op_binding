@@ -1,0 +1,177 @@
+// ResourceCache: what the client last observed, per identity and query.
+//
+// `next_query_gen` is session-wide and never resets, and every ticket also
+// carries the identity `epoch`. Clearing the cache on a `401` or an identity
+// switch therefore cannot let a late reply from the old identity outrank a
+// fresh request from the new one.
+
+///|
+/// Cache partition key. Two identities never share an entry.
+#derive(Eq, Hash, Debug)
+pub struct ResourceKey {
+  service_origin : String
+  tenant : String
+  subject : String
+  op_name : String
+  canonical_query : String
+}
+
+///|
+pub fn ResourceKey::new(
+  service_origin~ : String,
+  tenant~ : String,
+  subject~ : String,
+  op_name~ : String,
+  canonical_query~ : String,
+) -> ResourceKey {
+  { service_origin, tenant, subject, op_name, canonical_query, }
+}
+
+///|
+/// The cache key an `IntentScope` reads `op_name` under.
+pub fn IntentScope::resource_key(
+  self : IntentScope,
+  op_name~ : String,
+  canonical_query~ : String,
+) -> ResourceKey {
+  {
+    service_origin: self.service_origin,
+    tenant: self.tenant,
+    subject: self.subject,
+    op_name,
+    canonical_query,
+  }
+}
+
+///|
+/// A read in flight. Both stamps are checked when the reply lands.
+#derive(Eq, Debug)
+pub struct QueryTicket {
+  key : ResourceKey
+  query_gen : UInt64
+  epoch : UInt64
+}
+
+///|
+/// One observation of a resource.
+pub struct ResourceEntry {
+  key : ResourceKey
+  query_gen : UInt64
+  epoch : UInt64
+  revision : String?
+  priv value : @json.Json
+}
+
+///|
+pub fn ResourceEntry::value(self : ResourceEntry) -> @json.Json {
+  self.value
+}
+
+///|
+/// What happened to a reply.
+#derive(Eq, Debug)
+pub(all) enum QueryAdmission {
+  /// Stored; this is now the freshest observation of the key.
+  Accepted
+  /// Discarded: an equal or newer generation already landed.
+  DiscardedLate
+  /// Discarded: it belongs to a revoked or superseded identity.
+  DiscardedStaleEpoch
+}
+
+///|
+pub struct ResourceCache {
+  epoch : UInt64
+  next_query_gen : UInt64
+  priv entries : Map[ResourceKey, ResourceEntry]
+  priv in_flight : Map[UInt64, ResourceKey]
+}
+
+///|
+pub fn ResourceCache::new() -> ResourceCache {
+  { epoch: 1UL, next_query_gen: 1UL, entries: Map([]), in_flight: Map([]), }
+}
+
+///|
+pub fn ResourceCache::get(
+  self : ResourceCache,
+  key : ResourceKey,
+) -> ResourceEntry? {
+  self.entries.get(key)
+}
+
+///|
+pub fn ResourceCache::length(self : ResourceCache) -> Int32 {
+  self.entries.length()
+}
+
+///|
+pub fn ResourceCache::in_flight_count(self : ResourceCache) -> Int32 {
+  self.in_flight.length()
+}
+
+///|
+/// Start a read. The ticket carries the counters the reply will be judged by.
+pub fn ResourceCache::begin_query(
+  self : ResourceCache,
+  key : ResourceKey,
+) -> (ResourceCache, QueryTicket) {
+  let ticket = { key, query_gen: self.next_query_gen, epoch: self.epoch, }
+  let in_flight = copy_map(self.in_flight)
+  in_flight[ticket.query_gen] = key
+  ({ ..self, next_query_gen: self.next_query_gen + 1UL, in_flight, }, ticket)
+}
+
+///|
+/// Land a reply, or prove it may not land.
+pub fn ResourceCache::admit(
+  self : ResourceCache,
+  ticket : QueryTicket,
+  value~ : @json.Json,
+  revision? : String,
+) -> (ResourceCache, QueryAdmission) {
+  let in_flight = copy_map(self.in_flight)
+  in_flight.remove(ticket.query_gen)
+  let cleared = { ..self, in_flight, }
+  guard ticket.epoch == self.epoch else { (cleared, DiscardedStaleEpoch) }
+  if self.entries.get(ticket.key) is Some(existing) &&
+    existing.query_gen >= ticket.query_gen {
+    return (cleared, DiscardedLate)
+  }
+  let entries = copy_map(self.entries)
+  entries[ticket.key] = {
+    key: ticket.key,
+    query_gen: ticket.query_gen,
+    epoch: ticket.epoch,
+    revision,
+    value,
+  }
+  ({ ..cleared, entries, }, Accepted)
+}
+
+///|
+/// Drop a single key, so a successful write can force a re-read.
+pub fn ResourceCache::invalidate(
+  self : ResourceCache,
+  keys : Array[ResourceKey],
+) -> ResourceCache {
+  let entries = copy_map(self.entries)
+  for key in keys {
+    entries.remove(key)
+  }
+  { ..self, entries, }
+}
+
+///|
+/// Empty the cache and start a new identity epoch. The generation counter is
+/// deliberately *not* reset: a reply issued before the clear can never win.
+pub fn ResourceCache::clear_for_new_epoch(
+  self : ResourceCache,
+) -> ResourceCache {
+  {
+    epoch: self.epoch + 1UL,
+    next_query_gen: self.next_query_gen,
+    entries: Map([]),
+    in_flight: Map([]),
+  }
+}
