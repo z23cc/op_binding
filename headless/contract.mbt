@@ -22,8 +22,10 @@ pub struct OpContract {
   priv input_schema : @json.Json
   priv required_pointers : Set[String]
   priv write_only_pointers : Set[String]
-  priv normalize : (@json.Json) -> Result[@json.Json, Array[@schema.FieldError]]
-  priv redact_decoded : (@json.Json) -> @json.Json?
+  priv normalize_and_redact : (@json.Json) -> Result[
+    (@json.Json, @json.Json),
+    Array[@schema.FieldError],
+  ]
 }
 
 ///|
@@ -51,16 +53,10 @@ pub fn[I, O, E] OpContract::of_spec(
     input_schema,
     required_pointers,
     write_only_pointers,
-    normalize: raw => {
+    normalize_and_redact: raw => {
       match spec.input.decode(raw) {
-        Ok(value) => Ok(spec.input.encode(value))
+        Ok(value) => Ok((spec.input.encode(value), spec.input.redact(value)))
         Err(errors) => Err(errors)
-      }
-    },
-    redact_decoded: raw => {
-      match spec.input.decode(raw) {
-        Ok(value) => Some(spec.input.redact(value))
-        Err(_) => None
       }
     },
   }
@@ -186,13 +182,26 @@ pub fn OpContract::is_conflict_code(self : OpContract, code : String) -> Bool {
 }
 
 ///|
+/// Single-pass decode + encode + redact used by `BindingSession::submit` so
+/// `Schema::decode` and every `Schema::refine` run once per submission.
+fn OpContract::normalize_and_redact(
+  self : OpContract,
+  raw : @json.Json,
+) -> Result[(@json.Json, @json.Json), Array[@schema.FieldError]] {
+  (self.normalize_and_redact)(raw)
+}
+
+///|
 /// Decode `raw` through the locked schema (running every `refine`) and re-encode
 /// it, yielding the canonical JSON a submit freezes.
 pub fn OpContract::normalize(
   self : OpContract,
   raw : @json.Json,
 ) -> Result[@json.Json, Array[@schema.FieldError]] {
-  (self.normalize)(raw)
+  match (self.normalize_and_redact)(raw) {
+    Ok((canonical, _)) => Ok(canonical)
+    Err(errors) => Err(errors)
+  }
 }
 
 ///|
@@ -200,9 +209,9 @@ pub fn OpContract::normalize(
 /// decodes, else a pointer-driven redaction that still removes every
 /// `writeOnly` value.
 pub fn OpContract::redact(self : OpContract, raw : @json.Json) -> @json.Json {
-  match (self.redact_decoded)(raw) {
-    Some(redacted) => redacted
-    None => self.redact_by_pointer(raw, "")
+  match (self.normalize_and_redact)(raw) {
+    Ok((_, redacted)) => redacted
+    Err(_) => self.redact_by_pointer(raw, "")
   }
 }
 

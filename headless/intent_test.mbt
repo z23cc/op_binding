@@ -73,6 +73,8 @@ test "key mint fails closed on empty, unsafe and duplicate entropy" {
   for
     (candidate, reason) in [
       ("", @headless.KeyFault::EmptyKey),
+      ("   ", EmptyKey),
+      ("  padded  ", UnsafeKeyChars),
       ("two words", UnsafeKeyChars),
       ("a\nb", UnsafeKeyChars),
     ] {
@@ -198,4 +200,55 @@ test "intent IDs and request sequences increase across identity switches" {
   assert_eq(session.intents.next_intent_id, third.intent_id + 1UL)
   assert_eq(session.intents.next_request_seq, third.request_seq + 1UL)
   assert_eq(third.scope, other_identity())
+}
+
+///|
+test "submit decodes and runs Schema::refine exactly once while redacting secrets" {
+  let refine_calls = Ref(0)
+  let input : @schema.Schema[(String, String)] = @schema.object(b => {
+    let title = b.req(
+      "title",
+      @schema.string().refine(code="title.check", message="non-empty", s => {
+        refine_calls.val += 1
+        s != ""
+      }),
+      pair => pair.0,
+    )
+    let token = b.req("token", @schema.string(), pair => pair.1, secret=true)
+    r => (r.get(title), r.get(token))
+  })
+  let spec : @spec.OpSpec[(String, String), Unit, Error] = @spec.OpSpec::new(
+    name="secret_write",
+    summary="Write with secret and refine",
+    effect=Mutating,
+    replay=Required,
+    input~,
+    output=@schema.empty_object(),
+  )
+  let contract = @headless.OpContract::of_spec(spec, contract_rev="1")
+  let (session, form) = fresh_session().open_form(contract~, values={
+    "/title": RawText("hello"),
+    "/token": RawText("top-secret"),
+  })
+  let (_, intent) = submit_intent(session, form)
+  assert_eq(refine_calls.val, 1)
+  assert_eq(
+    intent.canonical_json(),
+    Json::object({
+      "title": Json::string("hello"),
+      "token": Json::string("top-secret"),
+    }),
+  )
+  guard intent.diagnostic() is Object(diag) else {
+    fail("expected object diagnostic")
+  }
+  assert_eq(
+    diag.get("input"),
+    Some(
+      Json::object({
+        "title": Json::string("hello"),
+        "token": Json::string("[REDACTED]"),
+      }),
+    ),
+  )
 }

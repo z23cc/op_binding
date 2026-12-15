@@ -918,7 +918,7 @@ test "a conflict reply is classified off the frozen intent, not a live draft" {
   // With the draft gone there is nothing left to read the conflict codes off
   // except the intent's own frozen copy.
   let session = session.close_form(form)
-  let (session, decision, _) = session.settle(
+  let (session, decision, effects) = session.settle(
     intent.intent_id,
     Faulted(
       fault=@spec.Fault::conflict(code="revision_conflict", message="moved on"),
@@ -933,6 +933,7 @@ test "a conflict reply is classified off the frozen intent, not a live draft" {
     decision,
     RevisionConflict(intent_id=intent.intent_id, conflict_edit_gen=0UL),
   )
+  assert_eq(effects, [])
   assert_eq(
     session.intents.get(intent.intent_id).unwrap().status,
     ConflictRefused,

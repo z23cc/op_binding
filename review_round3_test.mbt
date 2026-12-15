@@ -367,7 +367,9 @@ test "opening a choice highlights the value the draft already holds" {
   let spec = issue_fields_spec()
   let contract = @headless.OpContract::of_spec(spec, contract_rev="1")
   let driver = @transport.BindingDriver::new(session=fresh_session())
-  let form = driver.open_form(contract~, values=issue_field_drafts())
+  let values = issue_field_drafts()
+  values["/status"] = RawText("done")
+  let form = driver.open_form(contract~, values~)
   let plans = @view.field_plans(
     contract~,
     config=(
@@ -375,15 +377,16 @@ test "opening a choice highlights the value the draft already holds" {
       @view.FieldBindingConfig[@view.FieldEvent]),
   )
   let draft = driver.draft(form).unwrap()
-  assert_eq(@view.draft_text(draft, "/status"), "open")
+  assert_eq(@view.draft_text(draft, "/status"), "done")
   let state = @view.FormViewState::new(form_instance_id=form, draft~, plans~)
   let opened = state.apply(Choose(pointer="/status", action=Open), draft~).0
   let model = opened.select_model("/status")
   assert_true(model.open)
-  // `open` is the second option, so a selected key the list recognises puts the
-  // highlight on index 1. The list key never matched any option, so this was 0.
+  // `done` is the second option (index 1), so a selected key the list
+  // recognises puts the highlight on index 1 instead of defaulting to 0.
   let values = opened.choice_values("/status")
-  assert_eq(values[model.active], "open")
+  assert_eq(model.active, 1)
+  assert_eq(values[model.active], "done")
 }
 
 ///|
@@ -595,4 +598,35 @@ test "a custom widget is told its field is composing" {
   ignore(driver.edit(form, CompositionStart(pointer="/title")))
   ignore(render(driver.draft(form).unwrap()))
   assert_true(seen.val)
+}
+
+///|
+test "misplaced ResourceRevision blocks submit even if validate is skipped" {
+  let contract = rename_contract()
+  let config = rename_config().with_source(
+    pointer="/title",
+    source=ResourceRevision(Some("1")),
+  )
+  let plans = @view.field_plans(contract~, config~)
+  let title = plans[plans.search_by(plan => plan.pointer == "/title").unwrap()]
+  assert_false(title.source_usable)
+  assert_true(
+    @view.submit_blocks(plans).contains(UnusableFieldSource(pointer="/title")),
+  )
+}
+
+///|
+test "writeOnly fields are never mirrored into FormViewState text models" {
+  let contract = rename_contract()
+  let driver = @transport.BindingDriver::new(session=fresh_session())
+  let form = driver.open_form(
+    contract~,
+    base_revision="1",
+    values=draft_values(),
+  )
+  let plans = @view.field_plans(contract~, config=rename_config())
+  let draft = driver.draft(form).unwrap()
+  let state = @view.FormViewState::new(form_instance_id=form, draft~, plans~)
+  assert_true(state.text_model("/title") is Some(_))
+  assert_true(state.text_model("/secret_note") is None)
 }

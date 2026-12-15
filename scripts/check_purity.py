@@ -58,6 +58,7 @@ BANNED_IN_VIEW = (
     "z23cc/webbit/http",
     "z23cc/webbit/html",
     "z23cc/webbit/mcp",
+    "z23cc/nativebit/http",
     "z23cc/nativebit/platform",
 )
 
@@ -65,6 +66,9 @@ BANNED_IN_VIEW = (
 # packages out is what keeps `FakeTransport` runs on `js` / `wasm-gc` a real
 # proof of what the native adapter does.
 BANNED_IN_TRANSPORT = (
+    "z23cc/webbit/core",
+    "z23cc/webbit/html",
+    "z23cc/webbit/mcp",
     "z23cc/nativebit/element",
     "z23cc/nativebit/base",
     "z23cc/nativebit/engine",
@@ -131,6 +135,13 @@ def mbt_source_outside_strings(text: str) -> str:
                 break
             out.append("\n")
             i = nl + 1
+            continue
+        if ch == "'":
+            j = i + 1
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            out.append("''")
+            i = j + 1
             continue
         if ch == '"':
             j = i + 1
@@ -214,16 +225,17 @@ def check_target_restrictions(failures: list[str]) -> None:
         body = strip_line_comments(path.read_text(encoding="utf-8"))
         restricted = "supported_targets" in body
         if path.is_relative_to(TRANSPORT_MACOS):
-            if not restricted:
+            matches = re.findall(r'supported_targets\s*=\s*"([^"]+)"', body)
+            if not restricted or not matches:
                 failures.append(
                     f"{rel}: the native adapter must declare "
-                    "`supported_targets = \"-all+native\"`"
+                    '`supported_targets = "-all+native"`'
                 )
-            elif "-all+native" not in body:
+            elif matches != ["-all+native"]:
                 failures.append(
                     f"{rel}: the native adapter's `supported_targets` must be "
-                    '"-all+native"; a bare "+native" does not exclude the '
-                    "other targets"
+                    'exactly "-all+native"; a bare "+native" does not exclude '
+                    "the other targets"
                 )
         elif restricted:
             failures.append(
@@ -245,16 +257,14 @@ def check_facade_portability(failures: list[str]) -> None:
 
 def check_module_imports(failures: list[str]) -> None:
     body = strip_line_comments((ROOT / "moon.mod").read_text(encoding="utf-8"))
-    block = re.search(r"import\s*\{(.*?)\}", body, flags=re.S)
-    if block is None:
-        return
-    for raw in quoted_strings(block.group(1)):
-        name = raw.split("@", 1)[0]
-        if name not in ALLOWED_MODULE_IMPORTS:
-            failures.append(
-                f"moon.mod: unexpected module dependency {name!r}; "
-                f"allowed: {', '.join(ALLOWED_MODULE_IMPORTS)}"
-            )
+    for block in re.finditer(r"import\s*\{(.*?)\}", body, flags=re.S):
+        for raw in quoted_strings(block.group(1)):
+            name = raw.split("@", 1)[0]
+            if name not in ALLOWED_MODULE_IMPORTS:
+                failures.append(
+                    f"moon.mod: unexpected module dependency {name!r}; "
+                    f"allowed: {', '.join(ALLOWED_MODULE_IMPORTS)}"
+                )
 
 
 def check_no_extern_js(failures: list[str]) -> None:

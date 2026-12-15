@@ -210,7 +210,7 @@ pub fn DraftState::new(
     edit_gen: 0UL,
     dirty: false,
     contract,
-    fields: deep_copy_draft_map(values),
+    fields: sanitized_draft_map(values),
     composing: Set([]),
     pending_conflict: None,
     applied_seq: 0UL,
@@ -323,7 +323,7 @@ pub fn DraftState::to_input_json(
   let out : Map[String, @json.Json] = Map([])
   let errors : Array[@schema.FieldError] = []
   for pointer in self.field_pointers() {
-    let value = self.fields.get(pointer).unwrap()
+    guard self.fields.get(pointer) is Some(value) else { continue }
     match self.encode_draft(value, pointer) {
       Err(errs) => errors.append(errs)
       Ok(None) => ()
@@ -369,10 +369,11 @@ fn DraftState::encode_draft(
         let row_pointer = pointer + "/" + index.to_string()
         let fields : Map[String, @json.Json] = Map([])
         for name in row.field_names() {
+          guard row.field(name) is Some(child_value) else { continue }
           let child_pointer = row_pointer +
             "/" +
             @schema.escape_pointer_token(name)
-          match self.encode_draft(row.field(name).unwrap(), child_pointer) {
+          match self.encode_draft(child_value, child_pointer) {
             Err(errs) => errors.append(errs)
             Ok(None) => ()
             Ok(Some(json)) => fields[name] = json
@@ -398,10 +399,8 @@ pub fn DraftState::persistable_snapshot(self : DraftState) -> @json.Json {
     if self.contract.is_write_only(pointer) {
       continue
     }
-    fields[pointer] = self.snapshot_json(
-      self.fields.get(pointer).unwrap(),
-      pointer,
-    )
+    guard self.fields.get(pointer) is Some(value) else { continue }
+    fields[pointer] = self.snapshot_json(value, pointer)
   }
   Json::object({
     "form_instance_id": Json::string(self.form_instance_id.to_string()),
@@ -422,9 +421,8 @@ pub fn DraftState::persistable_snapshot(self : DraftState) -> @json.Json {
 pub fn DraftState::diagnostic(self : DraftState) -> @json.Json {
   let kinds : Map[String, @json.Json] = Map([])
   for pointer in self.field_pointers() {
-    kinds[pointer] = Json::string(
-      self.fields.get(pointer).unwrap().kind_label(),
-    )
+    guard self.fields.get(pointer) is Some(value) else { continue }
+    kinds[pointer] = Json::string(value.kind_label())
   }
   Json::object({
     "form_instance_id": Json::string(self.form_instance_id.to_string()),
@@ -464,7 +462,8 @@ fn DraftState::snapshot_json(
           if self.contract.is_write_only(child) {
             continue
           }
-          fields[name] = self.snapshot_json(row.field(name).unwrap(), child)
+          guard row.field(name) is Some(child_value) else { continue }
+          fields[name] = self.snapshot_json(child_value, child)
         }
         out.push(
           Json::object({
@@ -663,7 +662,7 @@ fn DraftState::absorb_remote(
   }
   let fields = copy_string_map(self.fields)
   for pointer, value in values {
-    if is_pointer(pointer) {
+    if is_valid_field_entry(pointer, value) {
       fields[pointer] = deep_copy_field_draft(value)
     }
   }
@@ -697,16 +696,14 @@ fn DraftState::resolve_conflict(
   }
   match action {
     ReloadFromServer => {
-      let fields : Map[String, FieldDraft] = Map([])
-      for pointer in self.field_pointers() {
-        fields[pointer] = self.fields.get(pointer).unwrap()
-      }
+      let fields = copy_string_map(self.fields)
       // Every pointer the server reported, not just the ones this draft already
       // had: a field the server added since the form opened must not be dropped
       // on reload.
       for pointer in pending.server_snapshot.pointers() {
-        if is_pointer(pointer) {
-          fields[pointer] = pending.server_snapshot.field(pointer).unwrap()
+        if pending.server_snapshot.field(pointer) is Some(value) &&
+          is_valid_field_entry(pointer, value) {
+          fields[pointer] = value
         }
       }
       (
@@ -742,6 +739,30 @@ fn is_pointer(pointer : String) -> Bool {
 }
 
 ///|
+fn is_valid_field_entry(pointer : String, value : FieldDraft) -> Bool {
+  if !is_pointer(pointer) {
+    return false
+  }
+  match value {
+    Rows(rows) => rows_have_stable_ids(rows)
+    _ => true
+  }
+}
+
+///|
+fn sanitized_draft_map(
+  src : Map[String, FieldDraft],
+) -> Map[String, FieldDraft] {
+  let out : Map[String, FieldDraft] = Map([])
+  for pointer, value in src {
+    if is_valid_field_entry(pointer, value) {
+      out[pointer] = deep_copy_field_draft(value)
+    }
+  }
+  out
+}
+
+///|
 fn rows_have_stable_ids(rows : Array[DraftRow]) -> Bool {
   let seen : Set[String] = Set([])
   for row in rows {
@@ -749,6 +770,11 @@ fn rows_have_stable_ids(rows : Array[DraftRow]) -> Bool {
       return false
     }
     seen.insert(row.row_id)
+    for _, child in row.fields {
+      if child is Rows(nested) && !rows_have_stable_ids(nested) {
+        return false
+      }
+    }
   }
   true
 }

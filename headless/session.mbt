@@ -254,9 +254,9 @@ pub fn BindingSession::submit(
       return self.block(MissingRequiredField(pointer~))
     }
   }
-  let canonical = match contract.normalize(staged) {
+  let (canonical, redacted) = match contract.normalize_and_redact(staged) {
     Err(errors) => return self.block(NormalizationFailed(errors))
-    Ok(json) => json
+    Ok(pair) => pair
   }
   // A read carries no key; every independent logical write mints a fresh one.
   let (keys, replay_key) = if contract.effect is ReadOnly {
@@ -272,6 +272,7 @@ pub fn BindingSession::submit(
     scope=self.identity,
     contract~,
     canonical_json=canonical,
+    redacted_json=redacted,
     base_revision=draft.base_revision,
     submitted_edit_gen=draft.edit_gen,
     epoch=self.session_epoch(),
@@ -437,6 +438,11 @@ fn BindingSession::settle_fault(
   // closing the form mid-flight cannot change how its reply is classified.
   if intent.is_conflict_code(fault.code) {
     let session = self.step(intent_id, ConflictRefusal)
+    // If the submitting form was already closed, there is no draft to attach a
+    // conflict banner to; do not emit a spurious `SubmitBlocked(UnknownForm)`.
+    guard session.drafts.contains(intent.form_instance_id) else {
+      return (session, RevisionConflict(intent_id~, conflict_edit_gen=0UL), [])
+    }
     let snapshot = server_snapshot.unwrap_or(
       ServerSnapshot::new(values=Map([])),
     )

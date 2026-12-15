@@ -49,6 +49,12 @@ pub fn FormViewState::new(
     focus_request: None,
   }
   for plan in plans {
+    // A `writeOnly` field never uses a default plaintext control (it is either
+    // unrendered or owned by a custom widget), so never mirror its value into
+    // `FormViewState` widget buffers.
+    if plan.write_only {
+      continue
+    }
     match plan.kind {
       Choice(values) => {
         let out : Array[String] = []

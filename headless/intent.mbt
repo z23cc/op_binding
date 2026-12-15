@@ -209,7 +209,7 @@ pub fn IntentLedger::blocking_intent(
   scope~ : IntentScope,
 ) -> FrozenIntent? {
   for id in self.intent_ids() {
-    let intent = self.intents.get(id).unwrap()
+    guard self.intents.get(id) is Some(intent) else { continue }
     // Scoped: an intent frozen under a signed-out identity must never lock the
     // form for whoever signs in next.
     if intent.scope == scope &&
@@ -231,6 +231,7 @@ fn IntentLedger::freeze(
   scope~ : IntentScope,
   contract~ : OpContract,
   canonical_json~ : @json.Json,
+  redacted_json~ : @json.Json,
   base_revision~ : String?,
   submitted_edit_gen~ : UInt64,
   epoch~ : UInt64,
@@ -253,7 +254,7 @@ fn IntentLedger::freeze(
     status: Prepared,
     attempts: 0,
     canonical_json: deep_copy_json(canonical_json),
-    redacted_json: contract.redact(canonical_json),
+    redacted_json: deep_copy_json(redacted_json),
     replay_key,
   }
   let intents = copy_map(self.intents)
@@ -418,7 +419,7 @@ fn IntentLedger::quiesce_scope(
   let swept : Array[UInt64] = []
   let mut ledger = self
   for id in self.intent_ids() {
-    let intent = self.intents.get(id).unwrap()
+    guard self.intents.get(id) is Some(intent) else { continue }
     if intent.scope == scope && intent.status is (Prepared | InFlight) {
       ledger = ledger.apply_event(id, Quiesce(reason~))
       swept.push(id)

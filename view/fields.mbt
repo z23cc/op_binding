@@ -90,7 +90,8 @@ pub fn[Msg] field_plans(
     let bound = !(source is UserInput)
     let source_usable = match source {
       ContextValue(value) => is_scalar_json(value)
-      _ => true
+      ResourceRevision(_) => contract.revision_pointer == Some(pointer)
+      UserInput => true
     }
     // A `writeOnly` field has no safe default control: NativeBit has no secure
     // text entry, so the only honest default is to draw nothing and let the

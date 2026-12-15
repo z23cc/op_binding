@@ -240,3 +240,39 @@ test "integer revision_pointer coerces base_revision via schema and rejects non-
   }
   assert_eq(error.pointer, "/expected_revision")
 }
+
+///|
+test "DraftState::new and remote updates reject malformed pointers and duplicate row_ids" {
+  let row_a1 = @headless.DraftRow::new(row_id="row-1", fields={
+    "label": RawText("first"),
+  }).unwrap()
+  let row_a2 = @headless.DraftRow::new(row_id="row-1", fields={
+    "label": RawText("duplicate"),
+  }).unwrap()
+  let row_b = @headless.DraftRow::new(row_id="row-2", fields={
+    "label": RawText("second"),
+  }).unwrap()
+  let draft = @headless.DraftState::new(
+    form_instance_id=1UL,
+    contract=rename_contract(),
+    base_revision="1",
+    values={
+      "no_slash": RawText("bad"),
+      "/": RawText("bad-root"),
+      "/title": RawText("valid"),
+      "/bad_rows": Rows([row_a1, row_a2]),
+      "/good_rows": Rows([row_a1, row_b]),
+    },
+  )
+  assert_eq(draft.field_pointers(), ["/title", "/good_rows"])
+  let (refreshed, _) = draft.apply(
+    ResourceRefresh(revision=Some("2"), values={
+      "relative": RawText("bad"),
+      "/bad_refresh_rows": Rows([row_a1, row_a2]),
+      "/title": RawText("updated"),
+    }),
+  )
+  assert_eq(refreshed.field_pointers(), ["/title", "/good_rows"])
+  assert_true(refreshed.field("/title") == Some(RawText("updated")))
+  assert_eq(refreshed.base_revision, Some("2"))
+}

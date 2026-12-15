@@ -89,13 +89,14 @@ pub fn KeyMint::has_issued(self : KeyMint, key : String) -> Bool {
 /// own state instead of sharing hidden mutable issuance history.
 pub fn KeyMint::mint(self : KeyMint) -> Result[(KeyMint, ReplayKey), KeyFault] {
   let raw = self.source.next_key()
-  let trimmed = raw.trim().to_owned()
-  guard trimmed != "" else { return Err(EmptyKey) }
-  guard is_wire_safe_key(trimmed) else { return Err(UnsafeKeyChars) }
-  guard !self.issued.contains(trimmed) else { return Err(DuplicateKey) }
+  guard raw != "" && raw.trim() != "" else { return Err(EmptyKey) }
+  // Never trim or silently repair a candidate: leading/trailing whitespace is
+  // rejected as unsafe wire characters so the caller sees what the source gave.
+  guard is_wire_safe_key(raw) else { return Err(UnsafeKeyChars) }
+  guard !self.issued.contains(raw) else { return Err(DuplicateKey) }
   let issued = copy_string_set(self.issued)
-  issued.insert(trimmed)
-  Ok(({ source: self.source, issued, }, { raw: trimmed, }))
+  issued.insert(raw)
+  Ok(({ source: self.source, issued, }, { raw, }))
 }
 
 ///|
