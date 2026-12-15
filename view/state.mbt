@@ -1,0 +1,336 @@
+// The view's own per-control state, and the translation from widget events into
+// draft events.
+//
+// The text controls' `TextEditState` -- caret, selection and IME marked range --
+// lives here and is the source of truth for what is on screen. A control is
+// rebuilt from draft text only when the draft text actually moved under it and
+// no composition is open: rebuilding from a string throws the caret and the
+// marked range away, which is exactly how characters get lost mid-composition.
+
+///|
+/// One widget event, in the vocabulary of this layer. `Draft` is the escape
+/// hatch a `custom_widget` uses to speak to the state machine directly while
+/// still routing through the same translation and the same focus handling.
+pub(all) enum FieldEvent {
+  Text(pointer~ : String, event~ : @base.TextInputEvent)
+  Toggle(pointer~ : String, value~ : Bool)
+  Choose(pointer~ : String, action~ : @base.SelectEvent)
+  Draft(event~ : @headless.DraftEvent)
+}
+
+///|
+/// The control state of one open form instance.
+pub struct FormViewState {
+  form_instance_id : UInt64
+  priv texts : Map[String, @base.TextInputModel]
+  priv selects : Map[String, @base.SelectModel]
+  /// Committed text captured when a composition opened, so an abandoned
+  /// composition restores exactly what was there before it started.
+  priv composing_base : Map[String, String]
+  /// Enum values per pointer, so a picked option key resolves back to a value
+  /// without the renderer having to hand the option list to the updater.
+  priv choices : Map[String, Array[String]]
+  priv focus_request : String?
+}
+
+///|
+/// Open control state for one form, seeded from its draft.
+pub fn FormViewState::new(
+  form_instance_id~ : UInt64,
+  draft~ : @headless.DraftState,
+  plans~ : Array[FieldPlan],
+) -> FormViewState {
+  let state = {
+    form_instance_id,
+    texts: Map([]),
+    selects: Map([]),
+    composing_base: Map([]),
+    choices: Map([]),
+    focus_request: None,
+  }
+  for plan in plans {
+    match plan.kind {
+      Choice(values) => {
+        let out : Array[String] = []
+        for value in values {
+          out.push(value)
+        }
+        state.choices[plan.pointer] = out
+        state.selects[plan.pointer] = @base.SelectModel::closed()
+      }
+      Text | Integer | Decimal =>
+        state.texts[plan.pointer] = @base.TextInputModel::new(
+          text=draft_text(draft, plan.pointer),
+        )
+      Toggle | Unsupported => ()
+    }
+  }
+  state
+}
+
+///|
+pub fn FormViewState::text_model(
+  self : FormViewState,
+  pointer : String,
+) -> @base.TextInputModel? {
+  self.texts.get(pointer)
+}
+
+///|
+pub fn FormViewState::select_model(
+  self : FormViewState,
+  pointer : String,
+) -> @base.SelectModel {
+  match self.selects.get(pointer) {
+    Some(model) => model
+    None => @base.SelectModel::closed()
+  }
+}
+
+///|
+pub fn FormViewState::choice_values(
+  self : FormViewState,
+  pointer : String,
+) -> Array[String] {
+  match self.choices.get(pointer) {
+    Some(values) => {
+      let out : Array[String] = []
+      for value in values {
+        out.push(value)
+      }
+      out
+    }
+    None => []
+  }
+}
+
+///|
+/// True while this control holds an open IME composition.
+pub fn FormViewState::is_composing(
+  self : FormViewState,
+  pointer : String,
+) -> Bool {
+  match self.texts.get(pointer) {
+    Some(model) => model.edit.has_marked()
+    None => false
+  }
+}
+
+///|
+/// The control the view should focus on its next frame, if any.
+pub fn FormViewState::focus_request(self : FormViewState) -> String? {
+  self.focus_request
+}
+
+///|
+/// Clear the pending focus request. The host calls this once the frame carrying
+/// it has been submitted; `autofocus` fires on the off-to-on transition, so a
+/// request left standing would never fire a second time.
+pub fn FormViewState::clear_focus_request(
+  self : FormViewState,
+) -> FormViewState {
+  { ..self.copy(), focus_request: None, }
+}
+
+///|
+/// Consume the state machine's effects. Only `FocusField` is the view's
+/// business, and only for a control that is drawn and not composing: moving
+/// focus mid-composition tears down the candidate window.
+///
+/// A late or cross-identity reply never produces `FocusField` -- the session
+/// answers it with `StaleResponseDiscarded` -- so a stale response cannot reach
+/// this path at all.
+pub fn FormViewState::apply_effects(
+  self : FormViewState,
+  effects : Array[@headless.Effect],
+  plans~ : Array[FieldPlan],
+) -> FormViewState {
+  let mut target : String? = self.focus_request
+  for effect in effects {
+    guard effect is FocusField(pointer~) else { continue }
+    guard target is None else { continue }
+    guard !self.is_composing(pointer) else { continue }
+    for plan in plans {
+      if plan.pointer == pointer && plan.rendered {
+        target = Some(pointer)
+        break
+      }
+    }
+  }
+  { ..self.copy(), focus_request: target, }
+}
+
+///|
+/// Adopt draft text the state machine let through. A control holding an open
+/// composition is left exactly as it is, and so is one whose text already
+/// agrees with the draft -- the common case, since every local edit is pushed
+/// into the draft synchronously.
+pub fn FormViewState::sync_from_draft(
+  self : FormViewState,
+  draft~ : @headless.DraftState,
+) -> FormViewState {
+  let next = self.copy()
+  for pointer, model in self.texts {
+    if model.edit.has_marked() {
+      continue
+    }
+    let remote = draft_text(draft, pointer)
+    if model.edit.committed_text() != remote {
+      next.texts[pointer] = @base.TextInputModel::new(text=remote)
+    }
+  }
+  next
+}
+
+///|
+/// Apply one widget event, yielding the draft events the session owes.
+///
+/// The IME transitions are derived here, from the marked range alone:
+///   * unmarked -> marked: `CompositionStart`, then `CompositionUpdate`;
+///   * marked -> marked: `CompositionUpdate`;
+///   * marked -> unmarked: `CompositionCommit`, or `CompositionCancel` when the
+///     committed text came back to what it was before the composition opened;
+///   * unmarked -> unmarked: `EditField`.
+pub fn FormViewState::apply(
+  self : FormViewState,
+  event : FieldEvent,
+) -> (FormViewState, Array[@headless.DraftEvent]) {
+  match event {
+    Draft(event~) => (self, [event])
+    Toggle(pointer~, value~) => (self, [EditField(pointer~, value=Bool(value))])
+    Text(pointer~, event~) => {
+      guard self.texts.get(pointer) is Some(before) else { return (self, []) }
+      let (after, _) = @base.text_input_update(before, event)
+      let next = self.copy()
+      next.texts[pointer] = after
+      let was = before.edit.has_marked()
+      let now = after.edit.has_marked()
+      let text = after.edit.committed_text()
+      if now {
+        if !was {
+          next.composing_base[pointer] = before.edit.committed_text()
+          return (
+            next,
+            [
+              CompositionStart(pointer~),
+              CompositionUpdate(pointer~, value=RawText(text)),
+            ],
+          )
+        }
+        return (next, [CompositionUpdate(pointer~, value=RawText(text))])
+      }
+      if was {
+        let base = match self.composing_base.get(pointer) {
+          Some(previous) => previous
+          None => ""
+        }
+        next.composing_base.remove(pointer)
+        return (
+          next,
+          [
+            if text == base {
+              CompositionCancel(pointer~, value=RawText(text))
+            } else {
+              CompositionCommit(pointer~, value=RawText(text))
+            },
+          ],
+        )
+      }
+      (next, [EditField(pointer~, value=RawText(text))])
+    }
+    Choose(pointer~, action~) => {
+      let model = self.select_model(pointer)
+      let values = self.choice_values(pointer)
+      let options : Array[@base.SelectOption] = []
+      for value in values {
+        options.push(
+          @base.SelectOption::new(
+            option_key(form_instance_id=self.form_instance_id, pointer~, value~),
+            value,
+          ),
+        )
+      }
+      let (after, outcome) = @base.select_update(
+        model,
+        action,
+        options,
+        list_key(form_instance_id=self.form_instance_id, pointer~),
+      )
+      let next = self.copy()
+      next.selects[pointer] = after
+      match outcome {
+        Picked(key) => {
+          for value in values {
+            if option_key(
+                form_instance_id=self.form_instance_id,
+                pointer~,
+                value~,
+              ) ==
+              key {
+              return (next, [EditField(pointer~, value=RawText(value))])
+            }
+          }
+          (next, [])
+        }
+        Idle | Closed => (next, [])
+      }
+    }
+  }
+}
+
+///|
+/// A fresh state sharing nothing mutable with `self`: every transition above
+/// returns a new value, so a caller holding the previous one still sees it.
+fn FormViewState::copy(self : FormViewState) -> FormViewState {
+  let texts : Map[String, @base.TextInputModel] = Map([])
+  for k, v in self.texts {
+    texts[k] = v
+  }
+  let selects : Map[String, @base.SelectModel] = Map([])
+  for k, v in self.selects {
+    selects[k] = v
+  }
+  let composing_base : Map[String, String] = Map([])
+  for k, v in self.composing_base {
+    composing_base[k] = v
+  }
+  let choices : Map[String, Array[String]] = Map([])
+  for k, v in self.choices {
+    let out : Array[String] = []
+    for value in v {
+      out.push(value)
+    }
+    choices[k] = out
+  }
+  {
+    form_instance_id: self.form_instance_id,
+    texts,
+    selects,
+    composing_base,
+    choices,
+    focus_request: self.focus_request,
+  }
+}
+
+///|
+/// A draft field as control text. `Absent` and a missing key are both an empty
+/// box; `ExplicitNull` is not, so clearing a nullable field stays distinct from
+/// never having touched it.
+pub fn draft_text(draft : @headless.DraftState, pointer : String) -> String {
+  match draft.field(pointer) {
+    Some(RawText(text)) => text
+    Some(Bool(true)) => "true"
+    Some(Bool(false)) => "false"
+    _ => ""
+  }
+}
+
+///|
+/// A draft field as a checkbox value.
+pub fn draft_bool(draft : @headless.DraftState, pointer : String) -> Bool {
+  match draft.field(pointer) {
+    Some(Bool(value)) => value
+    Some(RawText("true")) => true
+    _ => false
+  }
+}

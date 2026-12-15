@@ -1,0 +1,137 @@
+// The macOS adapter: NativeBit's `ClientGroup` behind this repository's
+// `HttpTransport`.
+//
+// It is deliberately a handoff and nothing more. The verb mapping, the header
+// block and the body limits are all decided in the portable `transport`
+// package, so what this adapter puts on a socket is exactly what a `FakeTransport`
+// run already proved -- and the only thing native about a bound form is which
+// adapter it was handed.
+//
+// Concurrency is `ClientGroup`'s: a list refresh and a detail `PATCH` run at
+// once, each under its own ticket, and dropping a ticket from the live snapshot
+// cancels that one request and leaves its neighbours alone. Executables linking
+// this package must link `-lcurl`.
+
+///|
+/// A bounded set of independently cancellable requests for one window.
+pub struct ClientPool {
+  priv group : @mac_http.ClientGroup
+  priv base_url : String
+  priv capacity : Int32
+  /// Requests already rendered to the wire form, kept until their ticket
+  /// completes or is cancelled, so a re-poll never re-validates or re-encodes.
+  priv prepared : Map[Int32, @nb_http.Request]
+  /// Tickets whose request could not be rendered at all. Reported one per poll,
+  /// as a transport failure for that ticket alone.
+  priv unsendable : Array[(Int32, String)]
+}
+
+///|
+/// Open a pool admitting at most `capacity` concurrent requests. `base_url` is
+/// prefixed to every projected path; the projection itself never invents an
+/// origin, so one pool serves exactly one service origin.
+pub fn ClientPool::new(
+  capacity~ : Int32 = 4,
+  base_url~ : String = "",
+) -> ClientPool {
+  {
+    group: @mac_http.ClientGroup::new(capacity),
+    base_url,
+    capacity,
+    prepared: Map([]),
+    unsendable: [],
+  }
+}
+
+///|
+/// True while any request is on the wire.
+pub fn ClientPool::active(self : ClientPool) -> Bool {
+  self.group.active()
+}
+
+///|
+/// How many requests may run at once.
+pub fn ClientPool::capacity(self : ClientPool) -> Int32 {
+  self.capacity
+}
+
+///|
+/// Release every handle. Call it when the window closes.
+pub fn ClientPool::dispose(self : ClientPool) -> Unit {
+  self.group.dispose()
+  self.prepared.clear()
+  self.unsendable.clear()
+}
+
+///|
+pub impl @transport.HttpTransport for ClientPool with fn poll(self, pending) {
+  // A ticket the caller dropped is cancelled: forget its rendered form, and
+  // `ClientGroup` stops the transfer when the snapshot below omits it.
+  let dropped : Array[Int32] = []
+  for ticket, _ in self.prepared {
+    if !pending.iter().any(entry => entry.0 == ticket) {
+      dropped.push(ticket)
+    }
+  }
+  for ticket in dropped {
+    self.prepared.remove(ticket)
+  }
+  for entry in pending {
+    let (ticket, request) = entry
+    if self.prepared.get(ticket) is Some(_) {
+      continue
+    }
+    if self.unsendable.iter().any(failure => failure.0 == ticket) {
+      continue
+    }
+    match request.to_native(base_url=self.base_url) {
+      Ok(native) => self.prepared[ticket] = native
+      Err(UnsupportedVerb(verb~)) =>
+        self.unsendable.push((ticket, "\{verb} has no transport mapping."))
+      Err(Rejected(reason~)) => self.unsendable.push((ticket, reason))
+    }
+  }
+  // A request that cannot be rendered fails on its own ticket rather than
+  // stalling the window: the pool still polls everything else this round.
+  if self.unsendable is [failure, ..] {
+    let rest : Array[(Int32, String)] = []
+    for i, item in self.unsendable {
+      if i > 0 {
+        rest.push(item)
+      }
+    }
+    self.unsendable.clear()
+    for item in rest {
+      self.unsendable.push(item)
+    }
+    return Some((failure.0, Err(failure.1)))
+  }
+  // The full live snapshot, in increasing ticket order. Tickets past the
+  // pool's capacity wait here rather than in libcurl; because tickets only ever
+  // increase, a request already admitted stays inside the admitted prefix.
+  let snapshot : Array[(Int32, @nb_http.Request)] = []
+  for entry in pending {
+    guard self.prepared.get(entry.0) is Some(native) else { continue }
+    if snapshot.length() >= self.capacity {
+      break
+    }
+    snapshot.push((entry.0, native))
+  }
+  guard self.group.poll(snapshot) is Some((ticket, result)) else { return None }
+  self.prepared.remove(ticket)
+  match result {
+    Ok(response) =>
+      Some(
+        (
+          ticket,
+          Ok(
+            @transport.HttpReply::new(
+              status=response.status(),
+              body=response.body(),
+            ),
+          ),
+        ),
+      )
+    Err(reason) => Some((ticket, Err(reason)))
+  }
+}

@@ -12,6 +12,14 @@
    transport dependency for T6 to build on.
 4. `moon.mod` declares no module dependency beyond `z23cc/webbit` and
    `z23cc/nativebit`.
+5. The layer boundaries T6 builds on hold in the manifests, not just in review:
+   `view/` carries no transport (no `webbit/core`, `webbit/http`, no NativeBit
+   `platform/`), the portable `transport/` carries no UI (no NativeBit
+   `element` / `base` / `engine`, no `platform/`), and `transport/macos` is the
+   one package allowed to reach `platform/macos/http_client`.
+6. `transport/macos` is the only target-restricted package, and the root facade
+   does not import it: everything the facade re-exports must build on `native`,
+   `js` and `wasm-gc`, or a portable host could not import it at all.
 """
 
 import pathlib
@@ -20,6 +28,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HEADLESS = ROOT / "headless"
+VIEW = ROOT / "view"
+TRANSPORT = ROOT / "transport"
+TRANSPORT_MACOS = TRANSPORT / "macos"
 
 BANNED_EVERYWHERE = (
     "z23cc/webbit_browser",
@@ -33,6 +44,29 @@ BANNED_IN_HEADLESS = (
     "z23cc/webbit/mcp",
     "z23cc/nativebit",
 )
+
+# The view renders; it never sends. Pulling the HTTP kernel or the server core
+# in here is what would let a control reach a socket behind the state machine's
+# back, and a platform package would pin the view to one target.
+BANNED_IN_VIEW = (
+    "z23cc/webbit/core",
+    "z23cc/webbit/http",
+    "z23cc/webbit/html",
+    "z23cc/webbit/mcp",
+    "z23cc/nativebit/platform",
+)
+
+# The portable transport sends; it never renders. Keeping NativeBit's UI
+# packages out is what keeps `FakeTransport` runs on `js` / `wasm-gc` a real
+# proof of what the native adapter does.
+BANNED_IN_TRANSPORT = (
+    "z23cc/nativebit/element",
+    "z23cc/nativebit/base",
+    "z23cc/nativebit/engine",
+    "z23cc/nativebit/platform",
+)
+
+PLATFORM_HTTP = "z23cc/nativebit/platform/macos/http_client"
 
 ALLOWED_MODULE_IMPORTS = ("z23cc/webbit", "z23cc/nativebit")
 
@@ -104,6 +138,68 @@ def check_manifests(failures: list[str]) -> None:
                     failures.append(
                         f"{rel}: headless core must not import {banned!r}"
                     )
+        if path.is_relative_to(VIEW):
+            for banned in BANNED_IN_VIEW:
+                if banned in body:
+                    failures.append(
+                        f"{rel}: the view layer must not import {banned!r}"
+                    )
+        if path.is_relative_to(TRANSPORT) and not path.is_relative_to(
+            TRANSPORT_MACOS
+        ):
+            for banned in BANNED_IN_TRANSPORT:
+                if banned in body:
+                    failures.append(
+                        f"{rel}: the portable transport must not import {banned!r}"
+                    )
+        if PLATFORM_HTTP in body and not path.is_relative_to(TRANSPORT_MACOS):
+            failures.append(
+                f"{rel}: only transport/macos may import {PLATFORM_HTTP!r}"
+            )
+
+
+def check_target_restrictions(failures: list[str]) -> None:
+    """Only the native adapter may be target-restricted.
+
+    Everything else -- the headless core, the view, the portable transport and
+    the root facade -- must build on `native`, `js` and `wasm-gc`. A
+    `supported_targets` line anywhere else would silently make the facade
+    unimportable on a target it claims to support.
+    """
+    for path in manifest_files():
+        if path.name != "moon.pkg":
+            continue
+        rel = path.relative_to(ROOT)
+        body = strip_line_comments(path.read_text(encoding="utf-8"))
+        restricted = "supported_targets" in body
+        if path.is_relative_to(TRANSPORT_MACOS):
+            if not restricted:
+                failures.append(
+                    f"{rel}: the native adapter must declare "
+                    "`supported_targets = \"-all+native\"`"
+                )
+            elif "-all+native" not in body:
+                failures.append(
+                    f"{rel}: the native adapter's `supported_targets` must be "
+                    '"-all+native"; a bare "+native" does not exclude the '
+                    "other targets"
+                )
+        elif restricted:
+            failures.append(
+                f"{rel}: only transport/macos may restrict its targets; "
+                "every other package must build on native, js and wasm-gc"
+            )
+
+
+def check_facade_portability(failures: list[str]) -> None:
+    """The root facade must not reach the native-only adapter."""
+    body = strip_line_comments((ROOT / "moon.pkg").read_text(encoding="utf-8"))
+    if "z23cc/op_binding/transport/macos" in body:
+        failures.append(
+            "moon.pkg: the root facade must not import "
+            "'z23cc/op_binding/transport/macos'; it is native-only and would "
+            "make the facade unbuildable on js and wasm-gc"
+        )
 
 
 def check_module_imports(failures: list[str]) -> None:
@@ -135,6 +231,8 @@ def main() -> int:
     check_manifests(failures)
     check_module_imports(failures)
     check_no_extern_js(failures)
+    check_target_restrictions(failures)
+    check_facade_portability(failures)
     if failures:
         print("op_binding purity check FAILED:")
         for failure in failures:
@@ -143,7 +241,8 @@ def main() -> int:
     print(
         "op_binding purity check passed: "
         f"{len(manifest_files())} manifests clean, headless core free of "
-        "core/html/mcp/nativebit, zero extern FFI."
+        "core/html/mcp/nativebit, view free of transport, portable transport "
+        "free of UI, macOS adapter the only native-only package, zero extern FFI."
     )
     return 0
 

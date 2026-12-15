@@ -1,0 +1,167 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/op_binding/view"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "z23cc/nativebit/base",
+  "z23cc/nativebit/element",
+  "z23cc/op_binding/headless",
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+}
+
+// Values
+pub fn draft_bool(@headless.DraftState, String) -> Bool
+
+pub fn draft_text(@headless.DraftState, String) -> String
+
+pub fn error_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64
+
+pub fn field_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64
+
+pub fn[Msg] field_plans(contract~ : @headless.OpContract, config~ : FieldBindingConfig[Msg]) -> Array[FieldPlan]
+
+pub fn json_to_field_draft(@json.Json) -> @headless.FieldDraft
+
+pub fn key_collisions(form_instance_id~ : UInt64, pointers~ : Array[String]) -> Array[(String, String)]
+
+pub fn list_key(form_instance_id~ : UInt64, pointer~ : String) -> UInt64
+
+pub fn number_text(Double) -> String
+
+pub fn option_key(form_instance_id~ : UInt64, pointer~ : String, value~ : String) -> UInt64
+
+pub fn published_keys(form_instance_id~ : UInt64, pointers~ : Array[String]) -> Array[(String, UInt64)]
+
+pub fn[Msg] render_form(state~ : FormViewState, draft~ : @headless.DraftState, config~ : FieldBindingConfig[Msg], plans~ : Array[FieldPlan], errors~ : FieldErrors, theme~ : @base.Theme, lift~ : (FieldEvent) -> Msg, width_pt? : Float) -> FormRender[Msg]
+
+pub fn row_field_key(form_instance_id~ : UInt64, pointer~ : String, row_id~ : String, field~ : String) -> UInt64
+
+pub fn submit_blocks(Array[FieldPlan]) -> Array[ViewBlock]
+
+pub fn widget_kind_of(@json.Json?) -> WidgetKind
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum ConfigFault {
+  MalformedPointer(pointer~ : String)
+  UnknownPointer(pointer~ : String)
+  RevisionSourceMisplaced(pointer~ : String, expected~ : String?)
+  WriteOnlyContextValue(pointer~ : String)
+}
+
+pub struct FieldBindingConfig[Msg] {
+  // private fields
+}
+pub fn[Msg] FieldBindingConfig::custom_widget(Self[Msg], String) -> ((NativeFieldCtx[Msg]) -> @element.Element[Msg])?
+pub fn[Msg] FieldBindingConfig::has_custom_widget(Self[Msg], String) -> Bool
+pub fn[Msg] FieldBindingConfig::label(Self[Msg], String) -> String
+pub fn[Msg] FieldBindingConfig::new() -> Self[Msg]
+pub fn[Msg] FieldBindingConfig::order(Self[Msg]) -> Array[String]?
+pub fn[Msg] FieldBindingConfig::seed_values(Self[Msg], contract~ : @headless.OpContract) -> Map[String, @headless.FieldDraft]
+pub fn[Msg] FieldBindingConfig::source(Self[Msg], String) -> FieldSource
+pub fn[Msg] FieldBindingConfig::validate(Self[Msg], contract~ : @headless.OpContract) -> Array[ConfigFault]
+pub fn[Msg] FieldBindingConfig::with_custom_widget(Self[Msg], pointer~ : String, render~ : (NativeFieldCtx[Msg]) -> @element.Element[Msg]) -> Self[Msg]
+pub fn[Msg] FieldBindingConfig::with_label(Self[Msg], pointer~ : String, label~ : String) -> Self[Msg]
+pub fn[Msg] FieldBindingConfig::with_order(Self[Msg], Array[String]) -> Self[Msg]
+pub fn[Msg] FieldBindingConfig::with_source(Self[Msg], pointer~ : String, source~ : FieldSource) -> Self[Msg]
+
+pub struct FieldErrors {
+  // private fields
+}
+pub fn FieldErrors::empty() -> Self
+pub fn FieldErrors::for_pointer(Self, String) -> String?
+pub fn FieldErrors::is_empty(Self) -> Bool
+pub fn FieldErrors::is_invalid(Self, String) -> Bool
+pub fn FieldErrors::of_fault(@spec.Fault, known~ : Array[String]) -> Self
+pub fn FieldErrors::of_field_errors(Array[@schema.FieldError], known~ : Array[String]) -> Self
+pub fn FieldErrors::pointers(Self) -> Array[String]
+pub fn FieldErrors::summary_lines(Self) -> Array[String]
+pub fn FieldErrors::with_blocks(Self, Array[ViewBlock]) -> Self
+
+pub(all) enum FieldEvent {
+  Text(pointer~ : String, event~ : @base.TextInputEvent)
+  Toggle(pointer~ : String, value~ : Bool)
+  Choose(pointer~ : String, action~ : @base.SelectEvent)
+  Draft(event~ : @headless.DraftEvent)
+}
+
+pub struct FieldPlan {
+  pointer : String
+  label : String
+  kind : WidgetKind
+  required : Bool
+  write_only : Bool
+  custom : Bool
+  bound : Bool
+  rendered : Bool
+}
+
+pub(all) enum FieldSource {
+  UserInput
+  ContextValue(@json.Json)
+  ResourceRevision(String?)
+}
+
+pub struct FormRender[Msg] {
+  root : @element.Element[Msg]
+  overlays : Array[@element.OverlayEntry[Msg]]
+}
+
+pub struct FormViewState {
+  form_instance_id : UInt64
+  // private fields
+}
+pub fn FormViewState::apply(Self, FieldEvent) -> (Self, Array[@headless.DraftEvent])
+pub fn FormViewState::apply_effects(Self, Array[@headless.Effect], plans~ : Array[FieldPlan]) -> Self
+pub fn FormViewState::choice_values(Self, String) -> Array[String]
+pub fn FormViewState::clear_focus_request(Self) -> Self
+pub fn FormViewState::focus_request(Self) -> String?
+pub fn FormViewState::is_composing(Self, String) -> Bool
+pub fn FormViewState::new(form_instance_id~ : UInt64, draft~ : @headless.DraftState, plans~ : Array[FieldPlan]) -> Self
+pub fn FormViewState::select_model(Self, String) -> @base.SelectModel
+pub fn FormViewState::sync_from_draft(Self, draft~ : @headless.DraftState) -> Self
+pub fn FormViewState::text_model(Self, String) -> @base.TextInputModel?
+
+pub struct NativeFieldCtx[Msg] {
+  pointer : String
+  label : String
+  input_key : UInt64
+  error_key : UInt64
+  required : Bool
+  write_only : Bool
+  invalid : Bool
+  error : String
+  value : @headless.FieldDraft
+  schema : @json.Json?
+  composing : Bool
+  theme : @base.Theme
+  // private fields
+}
+pub fn[Msg] NativeFieldCtx::emit(Self[Msg], FieldEvent) -> Msg
+pub fn[Msg] NativeFieldCtx::emit_draft(Self[Msg], @headless.DraftEvent) -> Msg
+pub fn[Msg] NativeFieldCtx::error_node(Self[Msg]) -> @element.Element[Msg]?
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ViewBlock {
+  UnknownRequiredField(pointer~ : String)
+  UnsafeRequiredWriteOnly(pointer~ : String)
+}
+pub fn ViewBlock::explain(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WidgetKind {
+  Text
+  Integer
+  Decimal
+  Toggle
+  Choice(Array[String])
+  Unsupported
+}
+
+// Type aliases
+
+// Traits

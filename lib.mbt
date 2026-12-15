@@ -1,8 +1,13 @@
 // Author facade for `z23cc/op_binding`.
 //
-// A host that only drives the headless state machine imports this one package.
-// The view and transport layers land beside it in T6; nothing re-exported here
-// renders anything or touches a socket.
+// Three layers, one import: the headless four-state machine, the NativeBit view
+// binding, and the portable transport with its deterministic fake. Everything
+// named here builds on every target.
+//
+// The macOS `ClientGroup` adapter is deliberately *not* re-exported. It is a
+// native-only package, and pulling it in here would make this facade -- and
+// every host that imports it -- unbuildable on `js` and `wasm-gc`. Import
+// `z23cc/op_binding/transport/macos` directly from a native executable.
 
 ///|
 pub fn op_binding_version() -> String {
@@ -60,4 +65,48 @@ pub using @headless {
   type ReconcileAction,
   type SubmitOutcome,
   type BindingSession,
+}
+
+///|
+// View binding: field provenance, resolved fields, control state, rendering
+pub using @view {
+  type FieldSource,
+  type FieldBindingConfig,
+  type ConfigFault,
+
+  // Resolved fields and the submit gate
+  type WidgetKind,
+  type FieldPlan,
+  type ViewBlock,
+
+  // Error routing onto controls
+  type FieldErrors,
+
+  // Control state and rendering
+  type FieldEvent,
+  type FormViewState,
+  type NativeFieldCtx,
+  type FormRender,
+}
+
+///|
+// Transport: the wire, the routes, the one shared effect loop
+pub using @transport {
+  type OpHttpRequest,
+  type Credentials,
+  type RequestFault,
+  type HttpReply,
+  trait HttpTransport,
+
+  // Routes and reply classification
+  type OpRoute,
+  type TransportOutcome,
+
+  // The one effect loop both escape hatches run through
+  type DriverEvent,
+  type BindingDriver,
+
+  // Deterministic fault injection
+  type FakeReply,
+  type FakeTransport,
 }

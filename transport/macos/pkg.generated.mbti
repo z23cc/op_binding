@@ -1,0 +1,24 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/op_binding/transport/macos"
+
+import {
+  "z23cc/op_binding/transport",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct ClientPool {
+  // private fields
+}
+pub fn ClientPool::active(Self) -> Bool
+pub fn ClientPool::capacity(Self) -> Int32
+pub fn ClientPool::dispose(Self) -> Unit
+pub fn ClientPool::new(capacity? : Int32, base_url? : String) -> Self
+pub impl @transport.HttpTransport for ClientPool
+
+// Type aliases
+
+// Traits

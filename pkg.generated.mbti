@@ -3,6 +3,8 @@ package "z23cc/op_binding"
 
 import {
   "z23cc/op_binding/headless",
+  "z23cc/op_binding/transport",
+  "z23cc/op_binding/view",
 }
 
 // Values
@@ -13,11 +15,17 @@ pub fn op_binding_version() -> String
 // Types and methods
 
 // Type aliases
+pub using @transport {type BindingDriver}
+
 pub using @headless {type BindingSession}
 
 pub using @headless {type BlockReason}
 
+pub using @view {type ConfigFault}
+
 pub using @headless {type ConflictAction}
+
+pub using @transport {type Credentials}
 
 pub using @headless {type DraftEvent}
 
@@ -25,13 +33,35 @@ pub using @headless {type DraftRow}
 
 pub using @headless {type DraftState}
 
+pub using @transport {type DriverEvent}
+
 pub using @headless {type Effect}
 
+pub using @transport {type FakeReply}
+
+pub using @transport {type FakeTransport}
+
+pub using @view {type FieldBindingConfig}
+
 pub using @headless {type FieldDraft}
+
+pub using @view {type FieldErrors}
+
+pub using @view {type FieldEvent}
+
+pub using @view {type FieldPlan}
+
+pub using @view {type FieldSource}
+
+pub using @view {type FormRender}
+
+pub using @view {type FormViewState}
 
 pub using @headless {type FrozenIntent}
 
 pub using @headless {type HaltedReceipt}
+
+pub using @transport {type HttpReply}
 
 pub using @headless {type IntentLedger}
 
@@ -43,9 +73,15 @@ pub using @headless {type KeyFault}
 
 pub using @headless {type KeyMint}
 
+pub using @view {type NativeFieldCtx}
+
 pub using @headless {type NoticeKind}
 
 pub using @headless {type OpContract}
+
+pub using @transport {type OpHttpRequest}
+
+pub using @transport {type OpRoute}
 
 pub using @headless {type PendingConflict}
 
@@ -62,6 +98,8 @@ pub using @headless {type ReconcileAction}
 pub using @headless {type ReconcileReason}
 
 pub using @headless {type ReplayKey}
+
+pub using @transport {type RequestFault}
 
 pub using @headless {type ResourceCache}
 
@@ -81,7 +119,15 @@ pub using @headless {type SettleDecision}
 
 pub using @headless {type SubmitOutcome}
 
+pub using @transport {type TransportOutcome}
+
 pub using @headless {type ValidationGate}
+
+pub using @view {type ViewBlock}
+
+pub using @view {type WidgetKind}
+
+pub using @transport {trait HttpTransport}
 
 pub using @headless {trait ReplayKeySource}
 

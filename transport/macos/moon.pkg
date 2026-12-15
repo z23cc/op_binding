@@ -1,0 +1,7 @@
+import {
+  "z23cc/op_binding/transport",
+  "z23cc/nativebit/http" @nb_http,
+  "z23cc/nativebit/platform/macos/http_client" @mac_http,
+}
+
+supported_targets = "-all+native"

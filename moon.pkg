@@ -1,3 +1,13 @@
 import {
   "z23cc/op_binding/headless",
+  "z23cc/op_binding/view",
+  "z23cc/op_binding/transport",
 }
+
+import {
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+  "z23cc/nativebit/element",
+  "z23cc/nativebit/engine",
+  "z23cc/nativebit/base",
+} for "test"
