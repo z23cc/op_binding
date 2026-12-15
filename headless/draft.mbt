@@ -300,7 +300,15 @@ pub fn DraftState::staged_input_json(
     Some(pointer) =>
       match self.base_revision {
         Some(revision) =>
-          Ok(set_at_pointer(raw, pointer, Json::string(revision)))
+          match
+            @schema.coerce_url_scalar(
+              revision,
+              self.contract.schema_at(pointer),
+              pointer,
+            ) {
+            Ok(coerced) => Ok(set_at_pointer(raw, pointer, coerced))
+            Err(err) => Err([err])
+          }
         None => Ok(raw)
       }
   }

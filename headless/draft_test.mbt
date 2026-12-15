@@ -190,3 +190,53 @@ test "row edits reject duplicate IDs and the row constructor rejects blank IDs" 
   assert_eq(next.edit_gen, draft.edit_gen)
   assert_false(next.dirty)
 }
+
+///|
+test "integer revision_pointer coerces base_revision via schema and rejects non-integers" {
+  let input : @schema.Schema[(String, Int32)] = @schema.object(b => {
+    let title = b.req("title", @schema.string(min_len=1), p => p.0)
+    let expected_revision = b.req("expected_revision", @schema.int(min=1), p => {
+      p.1
+    })
+    r => (r.get(title), r.get(expected_revision))
+  })
+  let spec : @spec.OpSpec[(String, Int32), Unit, Error] = @spec.OpSpec::new(
+    name="issue_rename_int_rev",
+    summary="Rename with integer revision",
+    effect=Mutating,
+    replay=Required,
+    input~,
+    output=@schema.empty_object(),
+  )
+  let contract = @headless.OpContract::of_spec(
+    spec,
+    contract_rev="1",
+    revision_pointer="/expected_revision",
+  )
+  let draft = @headless.DraftState::new(
+    form_instance_id=1UL,
+    contract~,
+    base_revision="3",
+    values={ "/title": RawText("Renamed") },
+  )
+  assert_eq(
+    draft.staged_input_json(),
+    Ok(
+      Json::object({
+        "title": Json::string("Renamed"),
+        "expected_revision": Json::number(3.0),
+      }),
+    ),
+  )
+  assert_eq(draft.validate(), Checked([]))
+  let bad = @headless.DraftState::new(
+    form_instance_id=2UL,
+    contract~,
+    base_revision="not-a-number",
+    values={ "/title": RawText("Renamed") },
+  )
+  guard bad.staged_input_json() is Err([error]) else {
+    fail("expected integer coercion failure for non-numeric base_revision")
+  }
+  assert_eq(error.pointer, "/expected_revision")
+}
