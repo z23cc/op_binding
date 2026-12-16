@@ -34,7 +34,7 @@ pub fn BindingSession::keys_issued_count(Self) -> Int32
 pub fn BindingSession::new(identity~ : IntentScope, keys~ : KeyMint, config? : SessionConfig) -> Self
 pub fn BindingSession::open_form(Self, contract~ : OpContract, base_revision? : String, values? : Map[String, FieldDraft]) -> (Self, UInt64)
 pub fn BindingSession::open_form_ids(Self) -> Array[UInt64]
-pub fn BindingSession::resolve(Self, UInt64, ReconcileAction) -> (Self, Array[Effect])
+pub fn BindingSession::resolve(Self, UInt64, ReconcileAction, reconciled_snapshot? : ServerSnapshot) -> (Self, Array[Effect])
 pub fn BindingSession::revoke_access(Self) -> (Self, SettleDecision, Array[Effect])
 pub fn BindingSession::session_epoch(Self) -> UInt64
 pub fn BindingSession::settle(Self, UInt64, ResponseSignal) -> (Self, SettleDecision, Array[Effect])
@@ -243,7 +243,7 @@ pub fn[I, O, E] OpContract::of_spec(@spec.OpSpec[I, O, E], contract_rev~ : Strin
 pub fn OpContract::reconcile_ops(Self) -> Array[String]
 pub fn OpContract::redact(Self, @json.Json) -> @json.Json
 pub fn OpContract::required_pointers(Self) -> Array[String]
-pub fn OpContract::schema_at(Self, String) -> @json.Json?
+pub fn OpContract::schema_at(Self, String, allow_array_items? : Bool) -> @json.Json?
 pub fn OpContract::write_only_pointers(Self) -> Array[String]
 
 pub struct PendingConflict {
@@ -361,6 +361,7 @@ pub struct ServerSnapshot {
 pub fn ServerSnapshot::field(Self, String) -> FieldDraft?
 pub fn ServerSnapshot::new(revision? : String, values~ : Map[String, FieldDraft]) -> Self
 pub fn ServerSnapshot::pointers(Self) -> Array[String]
+pub fn ServerSnapshot::readable_for(Self, OpContract) -> Self
 
 pub struct SessionConfig {
   max_in_flight_retries : Int32

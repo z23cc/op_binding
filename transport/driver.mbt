@@ -334,8 +334,13 @@ pub fn BindingDriver::resolve(
   intent_id : UInt64,
   action : @headless.ReconcileAction,
   now_ms~ : UInt64 = 0UL,
+  reconciled_snapshot? : @headless.ServerSnapshot,
 ) -> Array[DriverEvent] {
-  let (session, effects) = self.session.resolve(intent_id, action)
+  let (session, effects) = self.session.resolve(
+    intent_id,
+    action,
+    reconciled_snapshot?,
+  )
   self.session = session
   self.dispatch(effects, now_ms, focus_form=None)
 }

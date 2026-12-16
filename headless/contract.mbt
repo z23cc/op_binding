@@ -99,7 +99,7 @@ pub fn OpContract::write_only_pointers(self : OpContract) -> Array[String] {
 pub fn OpContract::is_write_only(self : OpContract, pointer : String) -> Bool {
   // A schema records array items under `/-`, while a live draft pointer carries
   // a row index, so `/rows/0/secret` must still match `/rows/-/secret`.
-  let schema_shaped = normalize_array_tokens(pointer)
+  let schema_shaped = self.normalize_array_tokens(pointer)
   for prefix in self.write_only_pointers {
     if pointer_covers(prefix, pointer) || pointer_covers(prefix, schema_shaped) {
       return true
@@ -109,13 +109,21 @@ pub fn OpContract::is_write_only(self : OpContract, pointer : String) -> Bool {
 }
 
 ///|
-fn normalize_array_tokens(pointer : String) -> String {
+fn OpContract::normalize_array_tokens(
+  self : OpContract,
+  pointer : String,
+) -> String {
   guard pointer.has_prefix("/") else { return pointer }
   let out = StringBuilder()
+  let mut parent = ""
   for token in pointer[1:].split("/") {
     let text = token.to_owned()
+    let item = is_all_digits(text) &&
+      self.schema_at(parent) is Some(Object(fields)) &&
+      fields.get("items") is Some(_)
     out.write_string("/")
-    out.write_string(if is_all_digits(text) { "-" } else { text })
+    out.write_string(if item { "-" } else { text })
+    parent += "/" + text
   }
   out.to_string()
 }
@@ -126,6 +134,7 @@ fn normalize_array_tokens(pointer : String) -> String {
 pub fn OpContract::schema_at(
   self : OpContract,
   pointer : String,
+  allow_array_items~ : Bool = true,
 ) -> @json.Json? {
   let mut node = @schema.unwrap_nullable_schema(self.input_schema)
   if pointer == "" {
@@ -135,13 +144,11 @@ pub fn OpContract::schema_at(
   for token in pointer[1:].split("/") {
     let key = unescape_pointer_token(token.to_owned())
     guard node is Object(fields) else { return None }
-    let next = if key == "-" || is_all_digits(key) {
-      fields.get("items")
-    } else {
-      match fields.get("properties") {
-        Some(Object(props)) => props.get(key)
-        _ => None
-      }
+    let next = match fields.get("properties") {
+      Some(Object(props)) => props.get(key)
+      _ if allow_array_items && (key == "-" || is_all_digits(key)) =>
+        fields.get("items")
+      _ => None
     }
     guard next is Some(child) else { return None }
     node = @schema.unwrap_nullable_schema(child)

@@ -86,18 +86,18 @@ fn readable_json(
 }
 
 ///|
-fn known_pointer(contract : @headless.OpContract, pointer : String) -> Bool {
-  guard contract.schema_at(pointer) is Some(_) else { return false }
+fn object_pointer_schema(
+  contract : @headless.OpContract,
+  pointer : String,
+) -> Json? {
   for token in pointer.split("/") {
     let encoded = token.to_owned()
-    let decoded = encoded
+    let key = encoded
       .replace_all(old="~1", new="/")
       .replace_all(old="~0", new="~")
-    if @schema.escape_pointer_token(decoded) != encoded {
-      return false
-    }
+    guard @schema.escape_pointer_token(key) == encoded else { return None }
   }
-  true
+  contract.schema_at(pointer, allow_array_items=false)
 }
 
 ///|
@@ -108,14 +108,59 @@ pub fn RuntimeBridge::pointer_kind(
   pointer : String,
 ) -> Int32 {
   guard self.draft_at(form_h) is Some(draft) else { return ERR_STALE_HANDLE }
-  let contract = draft.contract()
-  guard pointer != "" && known_pointer(contract, pointer) else {
+  scalar_pointer_kind(draft.contract(), pointer)
+}
+
+///|
+/// Classifies a widget pointer before opening a form.
+pub fn RuntimeBridge::op_pointer_kind(
+  self : RuntimeBridge,
+  op_name : String,
+  pointer : String,
+) -> Int32 {
+  guard self.contracts.get(op_name) is Some(contract) else {
+    return ERR_CONTRACT_MISMATCH
+  }
+  scalar_pointer_kind(contract, pointer)
+}
+
+///|
+fn scalar_pointer_kind(
+  contract : @headless.OpContract,
+  pointer : String,
+) -> Int32 {
+  guard pointer != "" &&
+    object_pointer_schema(contract, pointer) is Some(Object(leaf)) &&
+    leaf.get("type")
+    is Some(String("string" | "integer" | "number" | "boolean")) else {
     return ERR_INVALID_ARG
   }
   if contract.is_write_only(pointer) {
     2
   } else {
     1
+  }
+}
+
+///|
+/// Returns the text rendered by a readable scalar widget.
+pub fn RuntimeBridge::read_field(
+  self : RuntimeBridge,
+  form_h : Int32,
+  pointer : String,
+) -> String? {
+  guard self.draft_at(form_h) is Some(draft) &&
+    scalar_pointer_kind(draft.contract(), pointer) == 1 else {
+    return None
+  }
+  if draft.contract().revision_pointer == Some(pointer) &&
+    draft.base_revision is Some(revision) {
+    return Some(revision)
+  }
+  match draft.field(pointer) {
+    Some(RawText(text)) => Some(text)
+    Some(Bool(value)) => Some(value.to_string())
+    _ => None
   }
 }
 
@@ -221,8 +266,8 @@ pub fn RuntimeBridge::apply_write_only_edit(
   } else {
     form.secrets[pointer] = next
   }
-  // Advance the draft generation without putting the secret on the draft.
-  ignore(self.driver.edit(form.id, CompositionCancel(pointer~, value=Absent)))
+  // An opaque edit locks the revision exactly like a readable field edit.
+  ignore(self.driver.edit(form.id, EditField(pointer~, value=Absent)))
   form.errors = []
   OK
 }

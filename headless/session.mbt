@@ -535,8 +535,7 @@ fn BindingSession::commit(
     // reply in flight would clear `dirty` under them and the next background
     // refresh would overwrite what they typed.
     Some(draft) =>
-      if draft.edit_gen == intent.submitted_edit_gen &&
-        draft.base_revision == intent.base_revision {
+      if draft.matches_submit(intent) {
         session.put_draft(
           draft.settle_submitted(
             revision=match revision {
@@ -555,6 +554,12 @@ fn BindingSession::commit(
     effects.push(RefetchResources(invalidates))
   }
   (session, Committed(received_at_seq=record.received_at_seq), effects)
+}
+
+///|
+fn DraftState::matches_submit(self : DraftState, intent : FrozenIntent) -> Bool {
+  self.edit_gen == intent.submitted_edit_gen &&
+  self.base_revision == intent.base_revision
 }
 
 ///|
@@ -596,6 +601,7 @@ pub fn BindingSession::resolve(
   self : BindingSession,
   intent_id : UInt64,
   action : ReconcileAction,
+  reconciled_snapshot? : ServerSnapshot,
 ) -> (BindingSession, Array[Effect]) {
   guard self.intents.get(intent_id) is Some(intent) else { return (self, []) }
   // These are exits from a frozen item only. A settled or abandoned intent has
@@ -628,7 +634,26 @@ pub fn BindingSession::resolve(
           [ReplayIntent(intent_id~, after_ms=None)],
         )
       }
-    MarkReconciled => (self.step(intent_id, UserMarkReconciled), [])
+    MarkReconciled => {
+      let session = self.step(intent_id, UserMarkReconciled)
+      if reconciled_snapshot is Some(snapshot) &&
+        session.draft(intent.form_instance_id) is Some(draft) &&
+        draft.matches_submit(intent) {
+        let revision = snapshot.revision.filter(value => value != "")
+        if revision is Some(_) || draft.contract().revision_pointer is None {
+          let baseline = if revision is Some(_) {
+            revision
+          } else {
+            draft.base_revision
+          }
+          return (
+            session.put_draft(draft.reload_snapshot(snapshot, baseline)),
+            [],
+          )
+        }
+      }
+      (session, [])
+    }
     Abandon => (self.step(intent_id, UserAbandon), [])
   }
 }

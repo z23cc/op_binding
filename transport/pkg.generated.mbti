@@ -33,7 +33,7 @@ pub fn BindingDriver::new(session~ : @headless.BindingSession, credentials? : Cr
 pub fn BindingDriver::open_form(Self, contract~ : @headless.OpContract, base_revision? : String, values? : Map[String, @headless.FieldDraft]) -> UInt64
 pub fn BindingDriver::pump(Self, &HttpTransport, now_ms? : UInt64) -> Array[DriverEvent]
 pub fn BindingDriver::register(Self, OpRoute) -> Unit
-pub fn BindingDriver::resolve(Self, UInt64, @headless.ReconcileAction, now_ms? : UInt64) -> Array[DriverEvent]
+pub fn BindingDriver::resolve(Self, UInt64, @headless.ReconcileAction, now_ms? : UInt64, reconciled_snapshot? : @headless.ServerSnapshot) -> Array[DriverEvent]
 pub fn BindingDriver::revoke_access(Self, now_ms? : UInt64) -> (@headless.SettleDecision, Array[DriverEvent])
 pub fn BindingDriver::route(Self, String) -> OpRoute?
 pub fn BindingDriver::session(Self) -> @headless.BindingSession

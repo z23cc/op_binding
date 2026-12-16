@@ -21,13 +21,14 @@ priv struct ActiveIntent {
   handle : Int32
   id : UInt64
   read_input : Json
+  mut reconciliation : ReconcileObservation?
 }
 
 ///|
 priv struct Form {
   id : UInt64
   secrets : Map[String, Array[Char]]
-  mut errors : Array[String]
+  mut errors : Array[(String, String)]
   mut active : ActiveIntent?
   mut readback : Readback?
   mut conflict_input : Json
@@ -121,6 +122,7 @@ pub fn RuntimeBridge::close_form(self : RuntimeBridge, form_h : Int32) -> Int32 
   guard self.forms.get(form_h) is Some(form) else { return ERR_STALE_HANDLE }
   self.cancel_readback(form)
   self.retire_intent(form)
+  self.clear_secrets(form)
   self.driver.close_form(form.id, cancel_pending=true)
   self.forms.remove(form_h)
   OK
@@ -132,6 +134,10 @@ fn RuntimeBridge::retire_intent(self : RuntimeBridge, form : Form) -> Unit {
     self.intent_forms.remove(active.handle)
     form.active = None
   }
+}
+
+///|
+fn RuntimeBridge::clear_secrets(self : RuntimeBridge, form : Form) -> Unit {
   for pointer, buffer in form.secrets {
     buffer.fill('\u0000')
     ignore(self.driver.edit(form.id, CompositionCancel(pointer~, value=Absent)))
@@ -180,9 +186,9 @@ pub fn RuntimeBridge::submit_form(
     Blocked(reason) => {
       match reason {
         MissingRequiredField(pointer~) | RevisionBaselineMissing(pointer~) =>
-          form.errors = [pointer]
+          form.errors = safe_field_errors(draft.contract(), [pointer])
         NormalizationFailed(errors) =>
-          form.errors = safe_error_pointers(
+          form.errors = safe_field_errors(
             draft.contract(),
             errors.map(e => e.pointer),
           )
@@ -198,7 +204,12 @@ pub fn RuntimeBridge::submit_form(
         intent.canonical_json(),
         "",
       )
-      form.active = Some({ handle, id: intent_id, read_input, })
+      form.active = Some({
+        handle,
+        id: intent_id,
+        read_input,
+        reconciliation: None,
+      })
       self.intent_forms[handle] = form
       self.collect_events(events)
       if intent.status is Refused(_) {

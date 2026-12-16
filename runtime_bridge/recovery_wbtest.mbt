@@ -236,10 +236,7 @@ test "lost and outcome-unknown replies replay identical bytes and clear transien
     }
     let frozen = handle.to_int()
     assert_true(frozen > 0)
-    assert_eq(
-      status.get("frozen_key_masked"),
-      Some(Json::string("••••")),
-    )
+    assert_eq(status.get("frozen_key_masked"), Some(Json::string("****ey-1")))
     assert_false(bridge.form_status_json(form).contains(key))
 
     assert_eq(bridge.apply_text_edit(form, "/title", "Edited while frozen"), 0)
@@ -327,4 +324,170 @@ test "closed form and frozen intent handles stay stale after a new form opens" {
   bridge.pump(fake, 1UL)
   assert_eq(fake.started().length(), 1)
   assert_issue_draft(bridge, replacement, "r1", "Original", false)
+}
+
+///|
+test "409 Keep preserves the isolated secret and sends it against the read-back revision" {
+  let bridge = issue_bridge()
+  let form = open_issue(bridge)
+  let fake = @transport.FakeTransport::new()
+  let secret = "audit retained across conflict"
+  assert_eq(bridge.apply_write_only_edit(form, "/audit_note", secret), 0)
+  let buffer = bridge.forms[form].secrets["/audit_note"]
+  assert_eq(bridge.submit_form(form, 0UL), 0)
+  fake.otherwise(@transport.FakeReply::revision_conflict(revision="r2"))
+  bridge.pump(fake, 0UL)
+  assert_eq(
+    issue_status(bridge, form).get("secret_has_value"),
+    Some(Json::boolean(true)),
+  )
+  assert_eq(bridge.resolve_conflict(form, 2, 1UL), 0)
+  assert_eq(
+    issue_status(bridge, form).get("in_flight"),
+    Some(Json::boolean(true)),
+  )
+  fake.otherwise(issue_reply("Server title", revision="r2"))
+  bridge.pump(fake, 1UL)
+  assert_issue_draft(bridge, form, "r2", "Original", true)
+  assert_eq(buffer, secret.to_array())
+  assert_secret_hidden(bridge, form, secret)
+  assert_eq(bridge.submit_form(form, 2UL), 0)
+  fake.otherwise(issue_reply("Original", revision="r3"))
+  bridge.pump(fake, 2UL)
+  assert_true(
+    latest_issue_request(fake).body is Some(Object(fields)) &&
+    fields.get("audit_note") == Some(Json::string(secret)) &&
+    fields.get("expected_revision") == Some(Json::string("r2")),
+  )
+  assert_true(buffer.iter().all(ch => ch == '\u0000'))
+}
+
+///|
+test "frozen readback becomes busy and Mark adopts its revision only for an unchanged submit" {
+  for edited in [false, true] {
+    let bridge = issue_bridge()
+    let form = open_issue(bridge)
+    let fake = @transport.FakeTransport::new()
+    assert_eq(bridge.apply_text_edit(form, "/title", "Submitted"), 0)
+    assert_eq(bridge.submit_form(form, 0UL), 0)
+    let frozen = bridge.forms[form].active.unwrap().handle
+    fake.otherwise(@transport.FakeReply::timeout())
+    bridge.pump(fake, 0UL)
+    assert_eq(bridge.resolve_frozen(frozen, 2, 1UL), 0)
+    assert_true(bridge.form_status(form).unwrap().in_flight)
+    assert_eq(
+      issue_status(bridge, form).get("in_flight"),
+      Some(Json::boolean(true)),
+    )
+    fake.otherwise(issue_reply("Server title", revision="r2"))
+    fake.hold(true)
+    bridge.pump(fake, 1UL)
+    assert_issue_read(fake)
+    assert_eq(bridge.resolve_frozen(frozen, 3, 1UL), -2)
+    if edited {
+      assert_eq(bridge.apply_text_edit(form, "/title", "New local text"), 0)
+    }
+    fake.release(fake.started().last().unwrap())
+    bridge.pump(fake, 2UL)
+    let status = issue_status(bridge, form)
+    assert_eq(status.get("in_flight"), Some(Json::boolean(false)))
+    assert_eq(status.get("reconcile_revision"), Some(Json::string("r2")))
+    assert_eq(bridge.resolve_frozen(frozen, 3, 2UL), 0)
+    assert_eq(bridge.resolve_frozen(frozen, 3, 2UL), -1)
+    assert_eq(fake.started().length(), 2)
+    if edited {
+      assert_issue_draft(bridge, form, "r1", "New local text", true)
+    } else {
+      assert_issue_draft(bridge, form, "r2", "Server title", false)
+    }
+  }
+}
+
+///|
+test "failed frozen reads report safe codes and retry before Mark can settle" {
+  let bridge = issue_bridge(key_prefix="a")
+  let form = open_issue(bridge)
+  let fake = @transport.FakeTransport::new()
+  assert_eq(
+    bridge.apply_write_only_edit(form, "/audit_note", "captured audit"),
+    0,
+  )
+  let buffer = bridge.forms[form].secrets["/audit_note"]
+  assert_eq(bridge.submit_form(form, 0UL), 0)
+  let frozen = bridge.forms[form].active.unwrap().handle
+  fake.otherwise(@transport.FakeReply::timeout())
+  bridge.pump(fake, 0UL)
+  assert_eq(bridge.form_status(form).unwrap().frozen_key_masked, "****")
+  let failures = [
+    (@transport.FakeReply::Dropped(reason="captured audit"), "read_failed"),
+    (issue_reply("Missing revision"), "revision_missing"),
+  ]
+  for (reply, code) in failures {
+    assert_eq(bridge.resolve_frozen(frozen, 2, 1UL), 0)
+    fake.otherwise(reply)
+    bridge.pump(fake, 1UL)
+    let status = bridge.form_status(form).unwrap()
+    assert_false(status.in_flight)
+    assert_eq(status.reconcile_revision, None)
+    assert_eq(status.reconcile_error, Some(code))
+    assert_secret_hidden(bridge, form, "captured audit")
+    assert_eq(bridge.resolve_frozen(frozen, 3, 1UL), -2)
+  }
+  assert_eq(bridge.resolve_frozen(frozen, 2, 2UL), 0)
+  fake.otherwise(issue_reply("Reconciled", revision="r2"))
+  bridge.pump(fake, 2UL)
+  let status = bridge.form_status(form).unwrap()
+  assert_eq(status.reconcile_revision, Some("r2"))
+  assert_eq(status.reconcile_error, None)
+  assert_eq(bridge.resolve_frozen(frozen, 3, 2UL), 0)
+  assert_issue_draft(bridge, form, "r2", "Reconciled", false)
+  assert_true(buffer.iter().all(ch => ch == '\u0000'))
+}
+
+///|
+test "409 Reload clears the user's write-only input and unlocks the rebased draft" {
+  let bridge = issue_bridge()
+  let form = open_issue(bridge)
+  let fake = @transport.FakeTransport::new()
+  assert_eq(
+    bridge.apply_write_only_edit(form, "/audit_note", "discard after reload"),
+    0,
+  )
+  let buffer = bridge.forms[form].secrets["/audit_note"]
+  assert_eq(bridge.submit_form(form, 0UL), 0)
+  fake.otherwise(@transport.FakeReply::revision_conflict(revision="r2"))
+  bridge.pump(fake, 0UL)
+  assert_true(bridge.form_status(form).unwrap().secret_has_value)
+  assert_eq(bridge.resolve_conflict(form, 1, 1UL), 0)
+  fake.otherwise(issue_reply("Reloaded", revision="r2"))
+  bridge.pump(fake, 1UL)
+  assert_issue_draft(bridge, form, "r2", "Reloaded", false)
+  assert_false(bridge.form_status(form).unwrap().secret_has_value)
+  assert_true(buffer.iter().all(ch => ch == '\u0000'))
+}
+
+///|
+test "confirmed reconciliation of an unversioned operation can clear its draft" {
+  let bridge = issue_bridge(revision_pointer=None)
+  let seed =
+    #|{"id":"ISS-41","title":"Original","state":"open","priority":7,"needs_review":false,"expected_revision":"r1"}
+  let form = bridge.open_form("issue_edit", "", seed)
+  let fake = @transport.FakeTransport::new()
+  assert_eq(bridge.apply_text_edit(form, "/title", "Submitted"), 0)
+  assert_eq(bridge.submit_form(form, 0UL), 0)
+  let frozen = bridge.forms[form].active.unwrap().handle
+  fake.otherwise(@transport.FakeReply::timeout())
+  bridge.pump(fake, 0UL)
+  assert_eq(bridge.resolve_frozen(frozen, 2, 1UL), 0)
+  fake.otherwise(issue_reply("Observed without revision"))
+  bridge.pump(fake, 1UL)
+  assert_eq(bridge.form_status(form).unwrap().reconcile_error, None)
+  assert_eq(bridge.resolve_frozen(frozen, 3, 1UL), 0)
+  let draft = bridge.draft_at(form).unwrap()
+  assert_false(draft.dirty)
+  assert_eq(draft.base_revision, None)
+  assert_eq(
+    bridge.read_field(form, "/title"),
+    Some("Observed without revision"),
+  )
 }

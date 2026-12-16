@@ -122,6 +122,15 @@ pub fn ServerSnapshot::pointers(self : ServerSnapshot) -> Array[String] {
 }
 
 ///|
+/// Copies this observation with all write-only fields removed.
+pub fn ServerSnapshot::readable_for(
+  self : ServerSnapshot,
+  contract : OpContract,
+) -> ServerSnapshot {
+  { ..self, values: readable_remote_fields(contract, self.values, ""), }
+}
+
+///|
 fn readable_remote_fields(
   contract : OpContract,
   values : Map[String, FieldDraft],
@@ -569,14 +578,7 @@ pub fn DraftState::apply(
       let pending = {
         conflict_edit_gen: edit_gen,
         intent_id,
-        server_snapshot: {
-          ..server_snapshot,
-          values: readable_remote_fields(
-            self.contract,
-            server_snapshot.values,
-            "",
-          ),
-        },
+        server_snapshot: server_snapshot.readable_for(self.contract),
       }
       (
         { ..self, edit_gen, pending_conflict: Some(pending), },
@@ -739,29 +741,8 @@ fn DraftState::resolve_conflict(
     )
   }
   match action {
-    ReloadFromServer => {
-      let fields = copy_string_map(self.fields)
-      // Every pointer the server reported, not just the ones this draft already
-      // had: a field the server added since the form opened must not be dropped
-      // on reload.
-      for pointer in pending.server_snapshot.pointers() {
-        if pending.server_snapshot.field(pointer) is Some(value) &&
-          is_valid_field_entry(pointer, value) {
-          fields[pointer] = value
-        }
-      }
-      (
-        {
-          ..self,
-          fields,
-          base_revision: Some(server_revision),
-          dirty: false,
-          pending_conflict: None,
-          edit_gen: self.edit_gen + 1UL,
-        },
-        [],
-      )
-    }
+    ReloadFromServer =>
+      (self.reload_snapshot(pending.server_snapshot, Some(server_revision)), [])
     // Keeping the local text re-baselines onto the server revision, which is
     // the one explicit, user-authorized way `base_revision` moves while dirty.
     KeepLocalDraft =>
@@ -774,6 +755,28 @@ fn DraftState::resolve_conflict(
         },
         [],
       )
+  }
+}
+
+///|
+fn DraftState::reload_snapshot(
+  self : DraftState,
+  snapshot : ServerSnapshot,
+  revision : String?,
+) -> DraftState {
+  let fields = copy_string_map(self.fields)
+  for pointer, value in snapshot.readable_for(self.contract).values {
+    if is_valid_field_entry(pointer, value) {
+      fields[pointer] = value
+    }
+  }
+  {
+    ..self,
+    fields,
+    base_revision: revision,
+    dirty: false,
+    pending_conflict: None,
+    edit_gen: self.edit_gen + 1UL,
   }
 }
 

@@ -1,12 +1,30 @@
 ///|
-fn safe_error_pointers(
+/// Managed form status for the native host and the JSON ABI.
+pub struct BridgeFormStatus {
+  dirty : Bool
+  in_flight : Bool
+  has_conflict : Bool
+  has_frozen : Bool
+  frozen_intent_h : Int32
+  frozen_key_masked : String
+  field_errors : Array[(String, String)]
+  secret_has_value : Bool
+  reconcile_revision : String?
+  reconcile_error : String?
+}
+
+///|
+fn safe_field_errors(
   contract : @headless.OpContract,
   pointers : Array[String],
-) -> Array[String] {
-  let out : Array[String] = []
+) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  // Even valid ASCII in a server code could be an echoed field value.
   for pointer in pointers {
-    if known_pointer(contract, pointer) && !out.contains(pointer) {
-      out.push(pointer)
+    let error = (pointer, "invalid_field")
+    if object_pointer_schema(contract, pointer) is Some(_) &&
+      !out.contains(error) {
+      out.push(error)
     }
   }
   out
@@ -34,7 +52,7 @@ fn RuntimeBridge::collect_events(
         if fault is Some(fault) && fault.pointer is Some(pointer) {
           pointers.push(pointer)
         }
-        form.errors = safe_error_pointers(draft.contract(), pointers)
+        form.errors = safe_field_errors(draft.contract(), pointers)
       }
     }
     if !intent.is_pending() {
@@ -43,8 +61,70 @@ fn RuntimeBridge::collect_events(
       }
       self.cancel_readback(form)
       self.retire_intent(form)
+      if intent.status is (Succeeded | Abandoned) {
+        self.clear_secrets(form)
+      }
     }
   }
+}
+
+///|
+fn mask_key(key : @headless.ReplayKey) -> String {
+  let text = key.as_str()
+  let length = text.length()
+  if length <= 4 {
+    "****"
+  } else {
+    "****" + text[length - 4:].to_owned()
+  }
+}
+
+///|
+/// Status contains only metadata. A closed or unknown handle yields None.
+pub fn RuntimeBridge::form_status(
+  self : RuntimeBridge,
+  form_h : Int32,
+) -> BridgeFormStatus? {
+  guard self.forms.get(form_h) is Some(form) &&
+    self.driver.draft(form.id) is Some(draft) else {
+    return None
+  }
+  let session = self.driver.session()
+  let intent = form.active.bind(active => session.intents.get(active.id))
+  let in_flight = form.readback is Some(_) ||
+    intent is Some({ status: Prepared | InFlight, .. })
+  let has_frozen = intent
+    is Some({ status: PendingReconcile(_) | KeyCollided, .. })
+  let frozen_intent_h = if has_frozen && form.active is Some(active) {
+    active.handle
+  } else {
+    0
+  }
+  let frozen_key_masked = if has_frozen && intent is Some(intent) {
+    intent.replay_key().map(mask_key).unwrap_or("")
+  } else {
+    ""
+  }
+  let (reconcile_revision, reconcile_error) = match
+    form.active.bind(active => active.reconciliation) {
+    Some(Observed(snapshot, epoch)) if epoch == session.session_epoch() =>
+      (snapshot.revision, None)
+    Some(Observed(_, _)) => (None, Some("read_stale"))
+    Some(Failed(code)) => (None, Some(code))
+    None => (None, None)
+  }
+  Some({
+    dirty: draft.dirty,
+    in_flight,
+    has_conflict: draft.pending_conflict() is Some(_),
+    has_frozen,
+    frozen_intent_h,
+    frozen_key_masked,
+    field_errors: form.errors.copy(),
+    secret_has_value: !form.secrets.is_empty(),
+    reconcile_revision,
+    reconcile_error,
+  })
 }
 
 ///|
@@ -53,41 +133,28 @@ pub fn RuntimeBridge::form_status_json(
   self : RuntimeBridge,
   form_h : Int32,
 ) -> String {
-  guard self.forms.get(form_h) is Some(form) &&
-    self.driver.draft(form.id) is Some(draft) else {
-    return "-1"
-  }
-  let intent = form.active.bind(active => {
-    self.driver.session().intents.get(active.id)
+  guard self.form_status(form_h) is Some(status) else { return "-1" }
+  let errors = status.field_errors.map(error => {
+    let (pointer, code) = error
+    Json::object({
+      "pointer": Json::string(pointer),
+      "code": Json::string(code),
+    })
   })
-  let in_flight = intent is Some({ status: Prepared | InFlight, .. })
-  let frozen = intent is Some({ status: PendingReconcile(_) | KeyCollided, .. })
-  let frozen_handle = if frozen && form.active is Some(active) {
-    active.handle
-  } else {
-    0
-  }
-  let masked_key = if frozen &&
-    intent is Some(intent) &&
-    intent.replay_key() is Some(_) {
-    "••••"
-  } else {
-    ""
-  }
-  // Server messages and codes may quote the rejected input. Only schema
-  // addresses cross the host ABI.
-  let errors = form.errors.map(pointer => {
-    Json::object({ "pointer": Json::string(pointer) })
-  })
-  let secret_has_value = !form.secrets.is_empty()
   Json::object({
-    "dirty": Json::boolean(draft.dirty || secret_has_value),
-    "in_flight": Json::boolean(in_flight),
-    "has_conflict": Json::boolean(draft.pending_conflict() is Some(_)),
-    "has_frozen": Json::boolean(frozen),
-    "frozen_intent_h": Json::number(frozen_handle.to_double()),
-    "frozen_key_masked": Json::string(masked_key),
+    "dirty": Json::boolean(status.dirty),
+    "in_flight": Json::boolean(status.in_flight),
+    "has_conflict": Json::boolean(status.has_conflict),
+    "has_frozen": Json::boolean(status.has_frozen),
+    "frozen_intent_h": Json::number(status.frozen_intent_h.to_double()),
+    "frozen_key_masked": Json::string(status.frozen_key_masked),
     "field_errors": Json::array(errors),
-    "secret_has_value": Json::boolean(secret_has_value),
+    "secret_has_value": Json::boolean(status.secret_has_value),
+    "reconcile_revision": status.reconcile_revision
+    .map(Json::string)
+    .unwrap_or(Json::null()),
+    "reconcile_error": status.reconcile_error
+    .map(Json::string)
+    .unwrap_or(Json::null()),
   }).stringify()
 }

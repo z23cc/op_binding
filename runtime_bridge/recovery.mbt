@@ -3,8 +3,19 @@ priv struct Readback {
   job : Int32
   op_name : String
   query : String
-  action : @headless.ConflictAction?
-  edit_gen : UInt64
+  purpose : ReadbackPurpose
+}
+
+///|
+priv enum ReadbackPurpose {
+  ConflictRead(@headless.ConflictAction, UInt64)
+  ReconcileRead(UInt64)
+}
+
+///|
+priv enum ReconcileObservation {
+  Observed(@headless.ServerSnapshot, UInt64)
+  Failed(String)
 }
 
 ///|
@@ -41,8 +52,7 @@ pub fn RuntimeBridge::resolve_conflict(
       form,
       draft.contract().reconcile_ops(),
       form.conflict_input,
-      Some(action),
-      draft.edit_gen,
+      ConflictRead(action, draft.edit_gen),
       now_ms,
     )
   }
@@ -65,22 +75,44 @@ pub fn RuntimeBridge::resolve_frozen(
     return ERR_WRITE_GATE_CLOSED
   }
   if action_code == 2 {
-    return self.begin_readback(
+    let status = self.begin_readback(
       form,
       intent.reconcile_ops(),
       active.read_input,
-      None,
-      0UL,
+      ReconcileRead(active.id),
       now_ms,
     )
+    if status == OK {
+      active.reconciliation = None
+    }
+    return status
+  }
+  let mut reconciled_snapshot = None
+  if action_code == 3 {
+    guard form.readback is None else { return ERR_WRITE_GATE_CLOSED }
+    match active.reconciliation {
+      Some(Observed(snapshot, epoch)) if epoch ==
+        self.driver.session().session_epoch() =>
+        reconciled_snapshot = Some(snapshot)
+      Some(_) => return ERR_WRITE_GATE_CLOSED
+      None => ()
+    }
   }
   self.cancel_readback(form)
+  if action_code == 1 {
+    active.reconciliation = None
+  }
   let action : @headless.ReconcileAction = match action_code {
     1 => ReplaySameKey
     3 => MarkReconciled
     _ => Abandon
   }
-  let events = self.driver.resolve(active.id, action, now_ms~)
+  let events = self.driver.resolve(
+    active.id,
+    action,
+    now_ms~,
+    reconciled_snapshot?,
+  )
   self.collect_events(events)
   if events.any(event => {
       event is Raised(effect=Notice(StaleReconcileIgnored(_)))
@@ -97,8 +129,7 @@ fn RuntimeBridge::begin_readback(
   form : Form,
   ops : Array[String],
   input : Json,
-  action : @headless.ConflictAction?,
-  edit_gen : UInt64,
+  purpose : ReadbackPurpose,
   now_ms : UInt64,
 ) -> Int32 {
   guard form.readback is None else { return ERR_WRITE_GATE_CLOSED }
@@ -119,7 +150,7 @@ fn RuntimeBridge::begin_readback(
     now_ms~,
   )
   guard job is Some(job) else { return ERR_WRITE_GATE_CLOSED }
-  form.readback = Some({ job, op_name, query, action, edit_gen, })
+  form.readback = Some({ job, op_name, query, purpose, })
   OK
 }
 
@@ -142,52 +173,75 @@ fn RuntimeBridge::finish_readbacks(
       continue
     }
     form.readback = None
-    guard readback.action is Some(action) &&
-      self.driver.draft(form.id) is Some(draft) &&
-      draft.pending_conflict() is Some(conflict) &&
+    guard self.driver.draft(form.id) is Some(draft) else { continue }
+    let observation = self.readback_observation(
+      readback,
+      draft.contract(),
+      events,
+    )
+    match readback.purpose {
+      ReconcileRead(intent_id) =>
+        if form.active is Some(active) && active.id == intent_id {
+          active.reconciliation = Some(observation)
+        }
+      ConflictRead(action, edit_gen) =>
+        if observation is Observed(snapshot, _) &&
+          draft.pending_conflict() is Some(conflict) {
+          ignore(
+            self.driver.edit(
+              form.id,
+              ConflictDetected(
+                intent_id=conflict.intent_id,
+                server_snapshot=snapshot,
+              ),
+            ),
+          )
+          // An older confirmation may supply a snapshot but cannot overwrite
+          // edits entered while the query was in flight.
+          if draft.edit_gen == edit_gen {
+            let confirmed_gen = self.driver.draft(form.id).unwrap().edit_gen
+            ignore(self.confirm_conflict(form, action, confirmed_gen))
+          }
+        }
+    }
+  }
+}
+
+///|
+fn RuntimeBridge::readback_observation(
+  self : RuntimeBridge,
+  readback : Readback,
+  contract : @headless.OpContract,
+  events : Array[@transport.DriverEvent],
+) -> ReconcileObservation {
+  for event in events {
+    guard event is Queried(ticket~, admission=Accepted) &&
+      ticket.key.op_name == readback.op_name &&
+      ticket.key.canonical_query == readback.query &&
+      self.driver.session().resources.get(ticket.key) is Some(entry) &&
       self.driver.route(readback.op_name) is Some(route) else {
       continue
     }
-    for event in events {
-      guard event is Queried(ticket~, admission=Accepted) &&
-        ticket.key.op_name == readback.op_name &&
-        ticket.key.canonical_query == readback.query &&
-        self.driver.session().resources.get(ticket.key) is Some(entry) &&
-        entry.revision is Some(revision) &&
-        revision != "" else {
-        continue
-      }
-      let contract = draft.contract()
-      let values : Map[String, @headless.FieldDraft] = Map([])
-      for pointer, value in route.fields_of(entry.value()) {
-        if contract.schema_at(pointer) is Some(_) &&
-          !contract.is_write_only(pointer) {
-          values[pointer] = value
-        }
-      }
-      let snapshot = @headless.ServerSnapshot::new(revision~, values~)
-      ignore(
-        self.driver.edit(
-          form.id,
-          ConflictDetected(
-            intent_id=conflict.intent_id,
-            server_snapshot=snapshot,
-          ),
-        ),
-      )
-      // A read started by an older confirmation may supply a snapshot, but it
-      // cannot overwrite edits entered while the query was in flight.
-      if draft.edit_gen == readback.edit_gen {
-        ignore(
-          self.confirm_conflict(
-            form,
-            action,
-            self.driver.draft(form.id).unwrap().edit_gen,
-          ),
-        )
+    let revision = entry.revision.filter(value => value != "")
+    if revision is None &&
+      (
+        readback.purpose is ConflictRead(_, _) ||
+        contract.revision_pointer is Some(_)
+      ) {
+      return Failed("revision_missing")
+    }
+    let values : Map[String, @headless.FieldDraft] = Map([])
+    for pointer, value in route.fields_of(entry.value()) {
+      if contract.schema_at(pointer) is Some(_) {
+        values[pointer] = value
       }
     }
+    let snapshot = @headless.ServerSnapshot::new(revision?, values~).readable_for(
+      contract,
+    )
+    return Observed(snapshot, ticket.epoch)
   }
+  Failed("read_failed")
 }
 
 ///|
@@ -207,7 +261,7 @@ fn RuntimeBridge::confirm_conflict(
     return ERR_WRITE_GATE_CLOSED
   }
   if action is ReloadFromServer {
-    self.retire_intent(form)
+    self.clear_secrets(form)
   }
   form.errors = []
   form.conflict_input = Json::null()
