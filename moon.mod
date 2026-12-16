@@ -13,6 +13,6 @@ preferred_target = "native"
 description = "Headless operation state machine and NativeBit UI binding for WebBit contracts"
 
 import {
-  "z23cc/webbit@0.5.0",
+  "z23cc/webbit@0.6.0",
   "z23cc/nativebit@0.1.0",
 }

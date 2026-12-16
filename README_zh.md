@@ -5,11 +5,11 @@
 
 [English](README.md) | **简体中文**
 
-`z23cc/op_binding` 是面向 [WebBit](https://github.com/z23cc/webbit)（`0.5.0`）契约的无界面操作状态机与 [NativeBit](https://github.com/z23cc/nativebit) 原生 UI 绑定层。
+`z23cc/op_binding` 是面向 [WebBit](https://github.com/z23cc/webbit)（`0.6.0`）契约的无界面操作状态机与 [NativeBit](https://github.com/z23cc/nativebit) 原生 UI 绑定层。
 
 它让原生桌面应用把类型化的 WebBit `OpSpec` 绑定到 NativeBit 表单（或完全自绘的界面），并将幂等重放、乐观并发锁、IME 组字保护、身份隔离与 NBAX v5 错误无障碍收口到同一套内核中，避免每个页面重复实现恢复状态机。
 
-> **当前状态（`0.1.0`）**：处于 `0.x` 演进期的源码模块（暂未发布至 mooncakes.io），目前在多模块工作区中与 `z23cc/webbit@0.5.0`、`z23cc/nativebit@0.1.0` 配套开发与使用。
+> **当前状态（`0.1.0`）**：处于 `0.x` 演进期的源码模块（暂未发布至 mooncakes.io），目前在多模块工作区中与 `z23cc/webbit@0.6.0`、`z23cc/nativebit@0.1.0` 配套开发与使用。
 
 ## 核心设计保证
 
@@ -107,7 +107,7 @@ node examples/web_preview/web/serve.mjs
 
 ```text
 parent/
-├── webbit/       # z23cc/webbit@0.5.0（packages/webbit）
+├── webbit/       # z23cc/webbit@0.6.0（packages/webbit）
 ├── nativebit/    # z23cc/nativebit@0.1.0
 └── op_binding/   # 本仓库
 ```

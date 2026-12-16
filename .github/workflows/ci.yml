@@ -31,11 +31,12 @@ jobs:
         with:
           path: op_binding
 
-      - name: Checkout sibling webbit (v0.5.0)
+      # webbit 0.6.0 has no tag yet; pin the commit taskdesk also builds against.
+      - name: Checkout sibling webbit (0.6.0 @ 0d9f1e2)
         uses: actions/checkout@v4
         with:
           repository: z23cc/webbit
-          ref: v0.5.0
+          ref: 0d9f1e219980416f1e382db284088b702d6d8f67
           path: webbit
 
       - name: Checkout sibling nativebit (main)

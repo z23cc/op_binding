@@ -5,11 +5,11 @@
 
 **English** | [简体中文](README_zh.md)
 
-`z23cc/op_binding` is a headless operation state machine and [NativeBit](https://github.com/z23cc/nativebit) UI binding for [WebBit](https://github.com/z23cc/webbit) (`0.5.0`) contracts.
+`z23cc/op_binding` is a headless operation state machine and [NativeBit](https://github.com/z23cc/nativebit) UI binding for [WebBit](https://github.com/z23cc/webbit) (`0.6.0`) contracts.
 
 It lets native desktop applications bind typed WebBit `OpSpec` operations to NativeBit forms—or drive completely custom views—while keeping idempotent replay, optimistic concurrency, IME composition safety, identity isolation, and NBAX v5 accessibility guarantees in one shared core.
 
-> **Status (`0.1.0`)**: Source module under active `0.x` evolution (not yet published to mooncakes.io). Develop and consume it in a multi-module workspace alongside `z23cc/webbit@0.5.0` and `z23cc/nativebit@0.1.0`.
+> **Status (`0.1.0`)**: Source module under active `0.x` evolution (not yet published to mooncakes.io). Develop and consume it in a multi-module workspace alongside `z23cc/webbit@0.6.0` and `z23cc/nativebit@0.1.0`.
 
 ## Why `op_binding`
 
@@ -107,7 +107,7 @@ node examples/web_preview/web/serve.mjs
 
 ```text
 parent/
-├── webbit/       # z23cc/webbit@0.5.0 (packages/webbit)
+├── webbit/       # z23cc/webbit@0.6.0 (packages/webbit)
 ├── nativebit/    # z23cc/nativebit@0.1.0
 └── op_binding/   # this repository
 ```
