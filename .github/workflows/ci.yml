@@ -71,12 +71,12 @@ jobs:
       - name: Check & test portable packages (native, js, wasm-gc)
         working-directory: op_binding
         run: |
-          moon check --deny-warn --target native . ./headless ./view ./transport ./transport/web
-          moon check --deny-warn --target js . ./headless ./view ./transport ./transport/web
-          moon check --deny-warn --target wasm-gc . ./headless ./view ./transport ./transport/web ./examples/web_preview
-          moon test --target native . ./headless ./view ./transport ./transport/web
-          moon test --target js . ./headless ./view ./transport ./transport/web
-          moon test --target wasm-gc . ./headless ./view ./transport ./transport/web
+          moon check --deny-warn --target native . ./headless ./view ./transport ./transport/web ./runtime_bridge
+          moon check --deny-warn --target js . ./headless ./view ./transport ./transport/web ./runtime_bridge
+          moon check --deny-warn --target wasm-gc . ./headless ./view ./transport ./transport/web ./runtime_bridge ./examples/web_preview
+          moon test --target native . ./headless ./view ./transport ./transport/web ./runtime_bridge
+          moon test --target js . ./headless ./view ./transport ./transport/web ./runtime_bridge
+          moon test --target wasm-gc . ./headless ./view ./transport ./transport/web ./runtime_bridge
 
       - name: Build Wasm-GC web preview & verify connectHttpGroup bridge
         working-directory: op_binding
@@ -97,4 +97,4 @@ jobs:
       - name: Verify formatting hygiene
         if: matrix.os == 'ubuntu-latest'
         working-directory: op_binding
-        run: moon fmt --check lib.mbt headless/ view/ transport/ examples/ *.mbt
+        run: moon fmt --check lib.mbt headless/ view/ transport/ runtime_bridge/ examples/ *.mbt

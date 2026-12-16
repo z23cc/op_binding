@@ -38,7 +38,7 @@ pub fn BindingSession::resolve(Self, UInt64, ReconcileAction) -> (Self, Array[Ef
 pub fn BindingSession::revoke_access(Self) -> (Self, SettleDecision, Array[Effect])
 pub fn BindingSession::session_epoch(Self) -> UInt64
 pub fn BindingSession::settle(Self, UInt64, ResponseSignal) -> (Self, SettleDecision, Array[Effect])
-pub fn BindingSession::submit(Self, UInt64) -> (Self, SubmitOutcome, Array[Effect])
+pub fn BindingSession::submit(Self, UInt64, write_only? : Map[String, String]) -> (Self, SubmitOutcome, Array[Effect])
 pub fn BindingSession::switch_identity(Self, IntentScope) -> (Self, Array[Effect])
 
 #derive(Eq, @debug.Debug)

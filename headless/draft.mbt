@@ -122,6 +122,39 @@ pub fn ServerSnapshot::pointers(self : ServerSnapshot) -> Array[String] {
 }
 
 ///|
+fn readable_remote_fields(
+  contract : OpContract,
+  values : Map[String, FieldDraft],
+  parent : String,
+) -> Map[String, FieldDraft] {
+  let readable : Map[String, FieldDraft] = Map([])
+  for key, value in values {
+    let pointer = if parent == "" {
+      key
+    } else {
+      parent + "/" + @schema.escape_pointer_token(key)
+    }
+    if !contract.is_write_only(pointer) {
+      readable[key] = match value {
+        Rows(rows) =>
+          Rows(
+            rows.map(row => {
+              ..row,
+              fields: readable_remote_fields(
+                contract,
+                row.fields,
+                pointer + "/-",
+              ),
+            }),
+          )
+        scalar => scalar
+      }
+    }
+  }
+  readable
+}
+
+///|
 /// A conflict awaiting the user's explicit decision, pinned to the edit
 /// generation it was raised against.
 pub struct PendingConflict {
@@ -533,7 +566,18 @@ pub fn DraftState::apply(
       // A new conflict advances the generation, which voids any confirmation the
       // user was still holding for the previous one.
       let edit_gen = self.edit_gen + 1UL
-      let pending = { conflict_edit_gen: edit_gen, intent_id, server_snapshot, }
+      let pending = {
+        conflict_edit_gen: edit_gen,
+        intent_id,
+        server_snapshot: {
+          ..server_snapshot,
+          values: readable_remote_fields(
+            self.contract,
+            server_snapshot.values,
+            "",
+          ),
+        },
+      }
       (
         { ..self, edit_gen, pending_conflict: Some(pending), },
         [Notice(ConflictPending(conflict_edit_gen=edit_gen))],

@@ -174,7 +174,8 @@ pub fn BindingSession::close_form(
 ) -> BindingSession {
   let drafts = copy_map(self.drafts)
   drafts.remove(form_instance_id)
-  { ..self, drafts, }
+  let intents = self.intents.clear_closed_input(form_instance_id)
+  { ..self, drafts, intents, }
 }
 
 ///|
@@ -212,6 +213,7 @@ fn BindingSession::put_draft(
 pub fn BindingSession::submit(
   self : BindingSession,
   form_instance_id : UInt64,
+  write_only~ : Map[String, String] = Map([]),
 ) -> (BindingSession, SubmitOutcome, Array[Effect]) {
   guard self.drafts.get(form_instance_id) is Some(draft) else {
     return self.block(UnknownForm(form_instance_id~))
@@ -242,7 +244,17 @@ pub fn BindingSession::submit(
     contract.is_required(pointer) {
     return self.block(RevisionBaselineMissing(pointer~))
   }
-  let staged = match draft.staged_input_json() {
+  // Stage the isolated values on a temporary draft. The live draft keeps its
+  // generation and never holds plaintext, even if validation blocks submit.
+  let mut staged_draft = draft
+  for pointer, text in write_only {
+    if contract.is_write_only(pointer) && contract.schema_at(pointer) is Some(_) {
+      staged_draft = staged_draft.apply(
+          CompositionCancel(pointer~, value=RawText(text)),
+        ).0
+    }
+  }
+  let staged = match staged_draft.staged_input_json() {
     Err(errors) => return self.block(NormalizationFailed(errors))
     Ok(json) => json
   }
@@ -277,6 +289,7 @@ pub fn BindingSession::submit(
     submitted_edit_gen=draft.edit_gen,
     epoch=self.session_epoch(),
     replay_key~,
+    transient_input=!write_only.is_empty(),
   )
   (
     { ..self, keys, intents, },
@@ -601,7 +614,11 @@ pub fn BindingSession::resolve(
       // An undecodable receipt means the client cannot read what the server
       // already told it; resending on top of that is exactly the double write
       // the halt exists to prevent.
-      if self.receipts.is_halted_for(self.identity) {
+      if self.receipts.is_halted_for(self.identity) ||
+        (
+          intent.transient_input &&
+          !self.drafts.contains(intent.form_instance_id)
+        ) {
         (self, [Notice(StaleReconcileIgnored(intent_id~))])
       } else {
         (

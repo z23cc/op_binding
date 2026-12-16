@@ -149,7 +149,17 @@ pub fn BindingDriver::open_form(
 pub fn BindingDriver::close_form(
   self : BindingDriver,
   form_instance_id : UInt64,
+  cancel_pending~ : Bool = false,
 ) -> Unit {
+  if cancel_pending {
+    for job in self.in_flight() {
+      if self.jobs.get(job) is Some({ kind: Write(intent_id~, ..), .. }) &&
+        self.session.intents.get(intent_id) is Some(intent) &&
+        intent.form_instance_id == form_instance_id {
+        ignore(self.cancel(job))
+      }
+    }
+  }
   self.session = self.session.close_form(form_instance_id)
 }
 
@@ -306,8 +316,12 @@ pub fn BindingDriver::submit(
   self : BindingDriver,
   form_instance_id : UInt64,
   now_ms~ : UInt64 = 0UL,
+  write_only~ : Map[String, String] = Map([]),
 ) -> (@headless.SubmitOutcome, Array[DriverEvent]) {
-  let (session, outcome, effects) = self.session.submit(form_instance_id)
+  let (session, outcome, effects) = self.session.submit(
+    form_instance_id,
+    write_only~,
+  )
   self.session = session
   (outcome, self.dispatch(effects, now_ms, focus_form=None))
 }

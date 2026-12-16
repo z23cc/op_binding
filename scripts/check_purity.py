@@ -34,6 +34,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HEADLESS = ROOT / "headless"
 VIEW = ROOT / "view"
+RUNTIME_BRIDGE = ROOT / "runtime_bridge"
 TRANSPORT = ROOT / "transport"
 TRANSPORT_MACOS = TRANSPORT / "macos"
 TRANSPORT_WEB = TRANSPORT / "web"
@@ -87,6 +88,7 @@ SELF_MODULE = "z23cc/op_binding"
 LAYER_IMPORTS_BELOW: tuple[tuple[pathlib.Path, tuple[str, ...]], ...] = (
     (TRANSPORT_MACOS, (f"{SELF_MODULE}/headless", f"{SELF_MODULE}/transport")),
     (TRANSPORT_WEB, (f"{SELF_MODULE}/headless", f"{SELF_MODULE}/transport")),
+    (RUNTIME_BRIDGE, (f"{SELF_MODULE}/headless", f"{SELF_MODULE}/transport")),
     (HEADLESS, ()),
     (VIEW, (f"{SELF_MODULE}/headless",)),
     (TRANSPORT, (f"{SELF_MODULE}/headless",)),
@@ -204,6 +206,10 @@ def check_layering(
             continue
         for name in QUOTED.findall(body):
             if name != SELF_MODULE and not name.startswith(f"{SELF_MODULE}/"):
+                if layer == RUNTIME_BRIDGE and not name.startswith(
+                    ("moonbitlang/core/", "z23cc/webbit/")
+                ) and "/" in name:
+                    failures.append(f"{rel}: runtime_bridge must not import {name!r}")
                 continue
             if name not in allowed:
                 failures.append(

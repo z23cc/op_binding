@@ -25,7 +25,7 @@ pub struct BindingDriver {
 pub fn BindingDriver::begin_refresh(Self, op_name~ : String, canonical_query? : String, forms? : Array[UInt64], now_ms? : UInt64) -> (Int32?, Array[DriverEvent])
 pub fn BindingDriver::begin_refresh_with(Self, op_name~ : String, request~ : OpHttpRequest, canonical_query? : String, forms? : Array[UInt64], now_ms? : UInt64) -> (Int32?, Array[DriverEvent])
 pub fn BindingDriver::cancel(Self, Int32, now_ms? : UInt64) -> (Bool, Array[DriverEvent])
-pub fn BindingDriver::close_form(Self, UInt64) -> Unit
+pub fn BindingDriver::close_form(Self, UInt64, cancel_pending? : Bool) -> Unit
 pub fn BindingDriver::draft(Self, UInt64) -> @headless.DraftState?
 pub fn BindingDriver::edit(Self, UInt64, @headless.DraftEvent) -> Array[DriverEvent]
 pub fn BindingDriver::in_flight(Self) -> Array[Int32]
@@ -39,7 +39,7 @@ pub fn BindingDriver::route(Self, String) -> OpRoute?
 pub fn BindingDriver::session(Self) -> @headless.BindingSession
 pub fn BindingDriver::set_credentials(Self, Credentials) -> Unit
 pub fn BindingDriver::set_session(Self, @headless.BindingSession) -> Unit
-pub fn BindingDriver::submit(Self, UInt64, now_ms? : UInt64) -> (@headless.SubmitOutcome, Array[DriverEvent])
+pub fn BindingDriver::submit(Self, UInt64, now_ms? : UInt64, write_only? : Map[String, String]) -> (@headless.SubmitOutcome, Array[DriverEvent])
 pub fn BindingDriver::switch_identity(Self, @headless.IntentScope, credentials? : Credentials, now_ms? : UInt64) -> Array[DriverEvent]
 pub fn BindingDriver::ticket_of(Self, Int32) -> Int32?
 

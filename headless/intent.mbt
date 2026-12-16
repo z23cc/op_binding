@@ -92,6 +92,7 @@ pub struct FrozenIntent {
   attempts : Int32
   priv canonical_json : @json.Json
   priv redacted_json : @json.Json
+  priv transient_input : Bool
   priv replay_key : ReplayKey?
 }
 
@@ -236,6 +237,7 @@ fn IntentLedger::freeze(
   submitted_edit_gen~ : UInt64,
   epoch~ : UInt64,
   replay_key~ : ReplayKey?,
+  transient_input~ : Bool,
 ) -> (IntentLedger, FrozenIntent) {
   let intent = {
     intent_id: self.next_intent_id,
@@ -255,6 +257,7 @@ fn IntentLedger::freeze(
     attempts: 0,
     canonical_json: deep_copy_json(canonical_json),
     redacted_json: deep_copy_json(redacted_json),
+    transient_input,
     replay_key,
   }
   let intents = copy_map(self.intents)
@@ -403,9 +406,30 @@ fn IntentLedger::apply_event(
     Some(intent) =>
       match intent.step(event) {
         None => self
-        Some(next) => self.replace(next)
+        Some(next) =>
+          if next.transient_input && !next.is_pending() {
+            self.replace({ ..next, canonical_json: Json::null(), })
+          } else {
+            self.replace(next)
+          }
       }
   }
+}
+
+///|
+fn IntentLedger::clear_closed_input(
+  self : IntentLedger,
+  form_instance_id : UInt64,
+) -> IntentLedger {
+  let mut ledger = self
+  for _, intent in self.intents {
+    if intent.form_instance_id == form_instance_id &&
+      intent.transient_input &&
+      intent.is_pending() {
+      ledger = ledger.replace({ ..intent, canonical_json: Json::null(), })
+    }
+  }
+  ledger
 }
 
 ///|
