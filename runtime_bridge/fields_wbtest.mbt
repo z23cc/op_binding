@@ -20,10 +20,17 @@ struct IssueReply {
 }
 
 ///|
-fn issue_reply_schema() -> @schema.Schema[IssueReply] {
+fn issue_reply_schema(
+  private_title~ : Bool = false,
+) -> @schema.Schema[IssueReply] {
   @schema.object(b => {
     let id = b.req("id", @schema.string(), issue => issue.id)
-    let title = b.req("title", @schema.string(), issue => issue.title)
+    let title = b.req(
+      "title",
+      @schema.string(),
+      issue => issue.title,
+      secret=private_title,
+    )
     let revision = b.opt("revision", @schema.string(), issue => issue.revision)
     let audit = b.opt("audit_note", @schema.string(), issue => issue.audit_note)
     let token = b.opt(

@@ -596,6 +596,50 @@ test "conflict pointer projection excludes input and output write-only names" {
 }
 
 ///|
+fn assert_private_read_title(
+  input_private : Bool,
+  output_private : Bool,
+) -> Unit raise {
+  let bridge = issue_bridge(conflict_projection=true)
+  let input = @schema.object(b => {
+    let id = b.req("id", @schema.string(), value => value)
+    if input_private {
+      b.opt("title", @schema.string(), _ => None, secret=true) |> ignore
+    }
+    r => r.get(id)
+  })
+  let read : @spec.OpSpec[String, IssueReply, Error] = @spec.OpSpec::new(
+    name="issue_get",
+    summary="Read a single issue",
+    effect=ReadOnly,
+    input~,
+    output=issue_reply_schema(private_title=output_private),
+    http=@spec.HttpBind::new(Get, "/issues/{id}"),
+  )
+  bridge.contracts["issue_get"] = @headless.OpContract::of_spec_with_conflict_snapshot(
+    read,
+    contract_rev="v1",
+  )
+  let wire = @transport.FakeTransport::new()
+  let form = open_conflicting_issue(bridge, wire)
+  assert_eq(bridge.refresh_conflict(form, 1UL), 0)
+  wire.otherwise(issue_reply("Private read title", revision="r2"))
+  bridge.pump(wire, 1UL)
+  assert_true(bridge.draft_metadata(form).unwrap().conflict_ready)
+  assert_eq(bridge.conflict_snapshot_pointers(form), Some(["/id"]))
+}
+
+///|
+test "conflict projection excludes write-only fields in reconciliation inputs" {
+  assert_private_read_title(true, false)
+}
+
+///|
+test "conflict projection excludes write-only fields in reconciliation outputs" {
+  assert_private_read_title(false, true)
+}
+
+///|
 test "normal contracts do not project even a latched conflict snapshot" {
   let bridge = issue_bridge()
   let wire = @transport.FakeTransport::new()

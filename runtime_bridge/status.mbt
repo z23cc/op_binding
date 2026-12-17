@@ -257,6 +257,7 @@ pub fn RuntimeBridge::conflict_snapshot_pointers(
     .filter(pointer => {
       contract.declares_readable_pointer(pointer) &&
       contract.declares_readable_pointer(pointer, output=true) &&
+      !read.is_write_only(pointer) &&
       read.declares_readable_pointer(pointer, output=true)
     }),
   )
