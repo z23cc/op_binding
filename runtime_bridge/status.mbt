@@ -240,12 +240,16 @@ pub fn RuntimeBridge::conflict_snapshot_pointers(
   }
   let contract = draft.contract()
   guard contract.has_conflict_output_schema() else { return None }
-  let reads = contract.reconcile_ops()
-  for op in reads {
-    guard self.contracts.get(op) is Some(read) &&
-      read.has_conflict_output_schema() else {
-      return None
+  // begin_readback uses only the first advertised reconciliation route.
+  let read = match contract.reconcile_ops() {
+    [op, ..] => {
+      guard self.contracts.get(op) is Some(read) &&
+        read.has_conflict_output_schema() else {
+        return None
+      }
+      read
     }
+    [] => contract
   }
   Some(
     conflict.server_snapshot
@@ -253,12 +257,7 @@ pub fn RuntimeBridge::conflict_snapshot_pointers(
     .filter(pointer => {
       contract.declares_readable_pointer(pointer) &&
       contract.declares_readable_pointer(pointer, output=true) &&
-      reads
-      .iter()
-      .all(op => {
-        self.contracts.get(op) is Some(read) &&
-        read.declares_readable_pointer(pointer, output=true)
-      })
+      read.declares_readable_pointer(pointer, output=true)
     }),
   )
 }
