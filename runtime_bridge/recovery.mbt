@@ -8,7 +8,7 @@ priv struct Readback {
 
 ///|
 priv enum ReadbackPurpose {
-  ConflictRead(@headless.ConflictAction, UInt64)
+  ConflictRead(@headless.ConflictAction?, UInt64)
   ReconcileRead(UInt64)
 }
 
@@ -37,6 +37,7 @@ pub fn RuntimeBridge::resolve_conflict(
     self.cancel_readback(form)
     ignore(self.driver.edit(form.id, DismissConflict))
     form.conflict_input = Json::null()
+    form.conflict_read_failed = false
     return OK
   }
   guard form.readback is None else { return ERR_WRITE_GATE_CLOSED }
@@ -52,10 +53,36 @@ pub fn RuntimeBridge::resolve_conflict(
       form,
       draft.contract().reconcile_ops(),
       form.conflict_input,
-      ConflictRead(action, draft.edit_gen),
+      ConflictRead(Some(action), draft.edit_gen),
       now_ms,
     )
   }
+}
+
+///|
+pub fn RuntimeBridge::refresh_conflict(
+  self : RuntimeBridge,
+  form_h : Int32,
+  now_ms : UInt64,
+) -> Int32 {
+  guard self.forms.get(form_h) is Some(form) &&
+    self.driver.draft(form.id) is Some(draft) else {
+    return ERR_STALE_HANDLE
+  }
+  guard form.readback is None && draft.pending_conflict() is Some(_) else {
+    return ERR_WRITE_GATE_CLOSED
+  }
+  let rc = self.begin_readback(
+    form,
+    draft.contract().reconcile_ops(),
+    form.conflict_input,
+    ConflictRead(None, draft.edit_gen),
+    now_ms,
+  )
+  if rc == OK {
+    form.conflict_read_failed = false
+  }
+  rc
 }
 
 ///|
@@ -184,9 +211,10 @@ fn RuntimeBridge::finish_readbacks(
         if form.active is Some(active) && active.id == intent_id {
           active.reconciliation = Some(observation)
         }
-      ConflictRead(action, edit_gen) =>
-        if observation is Observed(snapshot, _) &&
-          draft.pending_conflict() is Some(conflict) {
+      ConflictRead(action, edit_gen) => {
+        guard draft.pending_conflict() is Some(conflict) else { continue }
+        if observation is Observed(snapshot, _) {
+          form.conflict_read_failed = false
           ignore(
             self.driver.edit(
               form.id,
@@ -198,11 +226,14 @@ fn RuntimeBridge::finish_readbacks(
           )
           // An older confirmation may supply a snapshot but cannot overwrite
           // edits entered while the query was in flight.
-          if draft.edit_gen == edit_gen {
+          if action is Some(action) && draft.edit_gen == edit_gen {
             let confirmed_gen = self.driver.draft(form.id).unwrap().edit_gen
             ignore(self.confirm_conflict(form, action, confirmed_gen))
           }
+        } else {
+          form.conflict_read_failed = true
         }
+      }
     }
   }
 }

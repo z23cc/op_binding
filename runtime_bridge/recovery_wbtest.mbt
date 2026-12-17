@@ -491,3 +491,73 @@ test "confirmed reconciliation of an unversioned operation can clear its draft" 
     Some("Observed without revision"),
   )
 }
+
+///|
+test "conflict refresh records failures and fetches a snapshot without choosing an action" {
+  for action in [1, 2, 3] {
+    let bridge = issue_bridge()
+    let fake = @transport.FakeTransport::new()
+    let form = open_conflicting_issue(bridge, fake)
+    assert_false(bridge.draft_metadata(form).unwrap().conflict_ready)
+    assert_eq(bridge.refresh_conflict(form, 2UL), 0)
+    fake.otherwise(@transport.FakeReply::timeout())
+    bridge.pump(fake, 2UL)
+    assert_true(bridge.draft_metadata(form).unwrap().conflict_read_failed)
+    assert_eq(bridge.refresh_conflict(form, 3UL), 0)
+    fake.otherwise(issue_reply("Server title", revision="r2"))
+    bridge.pump(fake, 3UL)
+    assert_issue_read(fake)
+    let metadata = bridge.draft_metadata(form).unwrap()
+    assert_true(metadata.conflict_ready)
+    assert_false(metadata.conflict_read_failed)
+    assert_issue_draft(bridge, form, "r1", "Local edit", true)
+    assert_eq(bridge.resolve_conflict(form, action, 4UL), 0)
+    assert_false(bridge.form_status(form).unwrap().has_conflict)
+    assert_issue_draft(
+      bridge,
+      form,
+      if action == 3 {
+        "r1"
+      } else {
+        "r2"
+      },
+      if action == 1 {
+        "Server title"
+      } else {
+        "Local edit"
+      },
+      action != 1,
+    )
+    assert_eq(fake.started().length(), 3)
+  }
+}
+
+///|
+test "draft metadata uses the real generation and distinguishes frozen intents" {
+  for collision in [false, true] {
+    let secret = "test-only-metadata-secret"
+    let bridge = issue_bridge(subject=secret)
+    let form = open_issue(bridge)
+    let gen = bridge.draft_metadata(form).unwrap().edit_gen
+    assert_eq(bridge.apply_text_edit(form, "/title", "Draft title"), 0)
+    assert_eq(bridge.apply_write_only_edit(form, "/audit_note", secret), 0)
+    let wire = @transport.FakeTransport::new()
+    assert_eq(bridge.submit_form(form, 0UL), 0)
+    wire.otherwise(
+      if collision {
+        @transport.FakeReply::digest_mismatch()
+      } else {
+        @transport.FakeReply::timeout()
+      },
+    )
+    bridge.pump(wire, 0UL)
+    let metadata = bridge.draft_metadata(form).unwrap()
+    assert_true(metadata.edit_gen > gen)
+    assert_eq(metadata.edit_gen, bridge.draft_at(form).unwrap().edit_gen)
+    assert_eq(
+      metadata.frozen_kind,
+      Some(if collision { KeyCollision } else { OutcomeUnknown }),
+    )
+    assert_eq(metadata.base_revision, Some("r1"))
+  }
+}

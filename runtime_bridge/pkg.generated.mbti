@@ -14,6 +14,14 @@ import {
 // Errors
 
 // Types and methods
+pub struct BridgeDraftMetadata {
+  base_revision : String?
+  edit_gen : UInt64
+  frozen_kind : BridgeFrozenKind?
+  conflict_ready : Bool
+  conflict_read_failed : Bool
+}
+
 pub struct BridgeFormStatus {
   dirty : Bool
   in_flight : Bool
@@ -25,6 +33,12 @@ pub struct BridgeFormStatus {
   secret_has_value : Bool
   reconcile_revision : String?
   reconcile_error : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BridgeFrozenKind {
+  OutcomeUnknown
+  KeyCollision
 }
 
 #derive(Eq, @debug.Debug)
@@ -66,6 +80,7 @@ pub fn RuntimeBridge::apply_int_edit(Self, Int32, String, Int32) -> Int32
 pub fn RuntimeBridge::apply_text_edit(Self, Int32, String, String) -> Int32
 pub fn RuntimeBridge::apply_write_only_edit(Self, Int32, String, String) -> Int32
 pub fn RuntimeBridge::close_form(Self, Int32) -> Int32
+pub fn RuntimeBridge::draft_metadata(Self, Int32) -> BridgeDraftMetadata?
 pub fn RuntimeBridge::form_status(Self, Int32) -> BridgeFormStatus?
 pub fn RuntimeBridge::form_status_json(Self, Int32) -> String
 pub fn RuntimeBridge::is_committed_draft(Self, Int32, UInt64) -> Bool
@@ -76,6 +91,8 @@ pub fn RuntimeBridge::persistable_snapshot(Self, Int32) -> @json.Json?
 pub fn RuntimeBridge::pointer_kind(Self, Int32, String) -> Int32
 pub fn RuntimeBridge::pump(Self, &@transport.HttpTransport, UInt64) -> Unit
 pub fn RuntimeBridge::read_field(Self, Int32, String) -> String?
+pub fn RuntimeBridge::recent_receipts(Self) -> Array[(UInt64, BridgeReceipt)]
+pub fn RuntimeBridge::refresh_conflict(Self, Int32, UInt64) -> Int32
 pub fn RuntimeBridge::register_op(Self, @headless.OpContract, @transport.OpRoute) -> Int32
 pub fn RuntimeBridge::resolve_conflict(Self, Int32, Int32, UInt64) -> Int32
 pub fn RuntimeBridge::resolve_frozen(Self, Int32, Int32, UInt64) -> Int32

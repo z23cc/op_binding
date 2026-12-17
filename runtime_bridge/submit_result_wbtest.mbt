@@ -294,3 +294,69 @@ test "plain output at an input write-only path is omitted from the receipt" {
     }),
   )
 }
+
+///|
+test "receipt history is bounded, session scoped and doubly redacted" {
+  let marker = "private-history-marker"
+  let bridge = issue_bridge(
+    subject=marker,
+    credentials=@transport.Credentials::bearer(marker),
+  )
+  let scope = bridge.driver.session().identity
+  let wire = @transport.FakeTransport::new()
+  for i in 0..<(RECEIPT_HISTORY_LIMIT + 2) {
+    let form = open_issue(bridge)
+    assert_eq(bridge.apply_write_only_edit(form, "/audit_note", marker), 0)
+    assert_eq(bridge.submit_form(form, i.to_uint64()), 0)
+    wire.otherwise(
+      @transport.FakeReply::ok({
+        "id": "ISS-41",
+        "title": "Committed",
+        "audit_note": Json::string(marker),
+        "token": Json::string(marker),
+      }),
+    )
+    bridge.pump(wire, i.to_uint64())
+    assert_eq(bridge.close_form(form), 0)
+  }
+  let history = bridge.recent_receipts()
+  assert_eq(history.length(), RECEIPT_HISTORY_LIMIT)
+  assert_eq(history[0].1.received_at_seq, 3UL)
+  assert_false(@debug.to_string(history).contains(marker))
+  assert_false(@debug.to_string(history).contains("audit_note"))
+  assert_true(@debug.to_string(history).contains("[REDACTED]"))
+  bridge.driver.switch_identity(
+    @headless.IntentScope::new(
+      service_origin=scope.service_origin,
+      tenant="another-tenant",
+      subject=scope.subject,
+    ),
+  )
+  |> ignore
+  assert_eq(bridge.recent_receipts(), [])
+  bridge.driver.switch_identity(
+    @headless.IntentScope::new(
+      service_origin=scope.service_origin,
+      tenant=scope.tenant,
+      subject="another-subject",
+    ),
+  )
+  |> ignore
+  assert_eq(bridge.recent_receipts(), [])
+  bridge.driver.switch_identity(scope) |> ignore
+  assert_eq(bridge.recent_receipts(), history)
+  assert_eq(issue_bridge(subject=marker).recent_receipts(), [])
+}
+
+///|
+test "an undecodable receipt is absent from the history" {
+  let bridge = issue_bridge()
+  let form = open_issue(bridge)
+  let wire = @transport.FakeTransport::new()
+  assert_eq(bridge.submit_form(form, 0UL), 0)
+  wire.otherwise(
+    @transport.FakeReply::ok({ "title": "SYNTHETIC-PRIVATE-BODY" }),
+  )
+  bridge.pump(wire, 0UL)
+  assert_eq(bridge.recent_receipts(), [])
+}

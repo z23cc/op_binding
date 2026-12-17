@@ -85,15 +85,63 @@ fn RuntimeBridge::committed_outcome(
     is Some(receipt) else {
     return Reconciled
   }
+  match self.project_receipt(receipt) {
+    Some(output) => Committed(output)
+    None => ReceiptUnavailable
+  }
+}
+
+///|
+fn RuntimeBridge::project_receipt(
+  self : RuntimeBridge,
+  receipt : @headless.ReceiptRecord,
+) -> BridgeReceipt? {
   guard self.contracts.get(receipt.op_name) is Some(contract) &&
     contract.public_receipt_output(receipt.decoded_output()) is Some(output) else {
-    return ReceiptUnavailable
+    return None
   }
-  Committed({
+  Some({
     op_name: receipt.op_name,
     received_at_seq: receipt.received_at_seq,
     output,
   })
+}
+
+///|
+const RECEIPT_HISTORY_LIMIT = 16
+
+///|
+fn RuntimeBridge::remember_receipts(
+  self : RuntimeBridge,
+  events : Array[@transport.DriverEvent],
+) -> Unit {
+  for event in events {
+    guard event is Settled(intent_id~, decision=Committed(_), ..) else {
+      continue
+    }
+    self.receipt_history.push(intent_id)
+    if self.receipt_history.length() > RECEIPT_HISTORY_LIMIT {
+      self.receipt_history.remove(0) |> ignore
+    }
+  }
+}
+
+///|
+/// The newest receipts in this bridge session under the current identity,
+/// oldest first. The bounded index references the existing receipt ledger.
+pub fn RuntimeBridge::recent_receipts(
+  self : RuntimeBridge,
+) -> Array[(UInt64, BridgeReceipt)] {
+  let session = self.driver.session()
+  let out : Array[(UInt64, BridgeReceipt)] = []
+  for intent in self.receipt_history {
+    if session.receipts.for_intent(intent, scope=session.identity)
+      is Some(record) &&
+      self.project_receipt(record) is Some(receipt) {
+      out.push((intent, receipt))
+    }
+  }
+  out
 }
 
 ///|

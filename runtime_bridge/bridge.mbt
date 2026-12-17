@@ -35,6 +35,7 @@ priv struct Form {
   mut last_committed_draft : UInt64?
   mut readback : Readback?
   mut conflict_input : Json
+  mut conflict_read_failed : Bool
 }
 
 ///|
@@ -44,6 +45,7 @@ pub struct RuntimeBridge {
   priv contracts : Map[String, @headless.OpContract]
   priv forms : Map[Int32, Form]
   priv intent_forms : Map[Int32, Form]
+  priv receipt_history : Array[UInt64]
   priv mut next_handle : Int64
 }
 
@@ -61,6 +63,7 @@ pub fn RuntimeBridge::new(
     contracts: Map([]),
     forms: Map([]),
     intent_forms: Map([]),
+    receipt_history: [],
     next_handle: 1L,
   }
 }
@@ -119,6 +122,7 @@ pub fn RuntimeBridge::open_form(
     last_committed_draft: None,
     readback: None,
     conflict_input: Json::null(),
+    conflict_read_failed: false,
   }
   handle
 }
@@ -240,5 +244,6 @@ pub fn RuntimeBridge::pump(
 ) -> Unit {
   let events = self.driver.pump(transport, now_ms~)
   self.collect_events(events)
+  self.remember_receipts(events)
   self.finish_readbacks(events)
 }

@@ -68,6 +68,7 @@ fn RuntimeBridge::collect_events(
       )
       if intent.status is ConflictRefused {
         form.conflict_input = active.read_input
+        form.conflict_read_failed = false
       }
       self.cancel_readback(form)
       self.retire_intent(form)
@@ -175,4 +176,50 @@ pub fn RuntimeBridge::form_status_json(
     .map(Json::string)
     .unwrap_or(Json::null()),
   }).stringify()
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum BridgeFrozenKind {
+  OutcomeUnknown
+  KeyCollision
+}
+
+///|
+pub struct BridgeDraftMetadata {
+  base_revision : String?
+  edit_gen : UInt64
+  frozen_kind : BridgeFrozenKind?
+  conflict_ready : Bool
+  conflict_read_failed : Bool
+}
+
+///|
+pub fn RuntimeBridge::draft_metadata(
+  self : RuntimeBridge,
+  form_h : Int32,
+) -> BridgeDraftMetadata? {
+  guard self.forms.get(form_h) is Some(form) &&
+    self.driver.draft(form.id) is Some(draft) else {
+    return None
+  }
+  let session = self.driver.session()
+  let frozen_kind = match
+    form.active.bind(active => session.intents.get(active.id)) {
+    Some({ scope, status: PendingReconcile(_), .. }) if scope ==
+      session.identity => Some(OutcomeUnknown)
+    Some({ scope, status: KeyCollided, .. }) if scope == session.identity =>
+      Some(KeyCollision)
+    _ => None
+  }
+  let conflict = draft.pending_conflict()
+  Some({
+    base_revision: draft.base_revision,
+    edit_gen: draft.edit_gen,
+    frozen_kind,
+    conflict_ready: conflict
+    is Some({ server_snapshot: { revision: Some(rev), }, .. }) &&
+    rev != "",
+    conflict_read_failed: conflict is Some(_) && form.conflict_read_failed,
+  })
 }
