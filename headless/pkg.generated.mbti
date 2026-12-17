@@ -240,7 +240,7 @@ pub fn OpContract::is_required(Self, String) -> Bool
 pub fn OpContract::is_write_only(Self, String) -> Bool
 pub fn OpContract::normalize(Self, @json.Json) -> Result[@json.Json, Array[@schema.FieldError]]
 pub fn[I, O, E] OpContract::of_spec(@spec.OpSpec[I, O, E], contract_rev~ : String, revision_pointer? : String, conflict_codes? : Array[String]) -> Self
-pub fn OpContract::public_receipt_output(Self, @json.Json) -> @json.Json
+pub fn OpContract::public_receipt_output(Self, @json.Json) -> @json.Json?
 pub fn OpContract::reconcile_ops(Self) -> Array[String]
 pub fn OpContract::redact(Self, @json.Json) -> @json.Json
 pub fn OpContract::required_pointers(Self) -> Array[String]

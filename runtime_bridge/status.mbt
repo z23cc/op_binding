@@ -42,6 +42,7 @@ fn RuntimeBridge::collect_events(
       self.driver.draft(form.id) is Some(draft) else {
       continue
     }
+    let mut category = None
     for event in events {
       if event is Settled(intent_id~, decision~, fault~) &&
         intent_id == active.id {
@@ -53,12 +54,16 @@ fn RuntimeBridge::collect_events(
           pointers.push(pointer)
         }
         form.errors = safe_field_errors(draft.contract(), pointers)
-        if !intent.is_pending() {
-          form.last_fault_category = fault.map(value => value.category)
-        }
+        category = fault.map(value => value.category)
       }
     }
     if !intent.is_pending() {
+      form.last_refusal = submit_refusal(
+        intent.status,
+        category,
+        form.errors,
+        draft.contract(),
+      )
       if intent.status is ConflictRefused {
         form.conflict_input = active.read_input
       }

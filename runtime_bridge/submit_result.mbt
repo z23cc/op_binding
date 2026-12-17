@@ -24,6 +24,8 @@ pub(all) enum BridgeRefusalReason {
 #derive(Eq, Debug)
 pub(all) enum BridgeSubmitOutcome {
   Committed(BridgeReceipt)
+  Reconciled
+  ReceiptUnavailable
   Refused(
     reason~ : BridgeRefusalReason,
     category~ : @spec.FaultCategory?,
@@ -55,42 +57,67 @@ pub fn RuntimeBridge::submit_result(
     intent.scope == session.identity else {
     return None
   }
-  let category = form.last_fault_category
-  let reason : BridgeRefusalReason = match intent.status {
-    Succeeded => {
-      guard session.receipts.for_intent(intent_id, scope=session.identity)
-        is Some(receipt) &&
-        self.contracts.get(receipt.op_name) is Some(contract) else {
-        return None
-      }
-      return Some({
-        intent_id,
-        outcome: Committed({
-          op_name: receipt.op_name,
-          received_at_seq: receipt.received_at_seq,
-          output: contract.public_receipt_output(receipt.decoded_output()),
-        }),
-      })
+  let outcome = match intent.status {
+    Succeeded => self.committed_outcome(session, intent_id)
+    ConflictRefused | Abandoned | Refused(_) => {
+      guard form.last_refusal is Some(refusal) else { return None }
+      Refused(
+        reason=refusal.reason,
+        category=refusal.category,
+        field_errors=refusal.field_errors.copy(),
+      )
     }
-    ConflictRefused => RevisionConflict
-    Abandoned => Abandoned
-    Refused(_) =>
-      if category is Some(Unauthorized | Forbidden) {
-        AccessRevoked
-      } else if !form.errors.is_empty() {
-        InvalidFields
-      } else {
-        Rejected
-      }
     _ => return None
   }
-  let contract = self.contracts.get(intent.op_name).unwrap()
+  Some({ intent_id, outcome, })
+}
+
+///|
+fn RuntimeBridge::committed_outcome(
+  self : RuntimeBridge,
+  session : @headless.BindingSession,
+  intent_id : UInt64,
+) -> BridgeSubmitOutcome {
+  guard session.receipts.for_intent(intent_id, scope=session.identity)
+    is Some(receipt) else {
+    return Reconciled
+  }
+  guard self.contracts.get(receipt.op_name) is Some(contract) &&
+    contract.public_receipt_output(receipt.decoded_output()) is Some(output) else {
+    return ReceiptUnavailable
+  }
+  Committed({
+    op_name: receipt.op_name,
+    received_at_seq: receipt.received_at_seq,
+    output,
+  })
+}
+
+///|
+priv struct SubmitRefusal {
+  reason : BridgeRefusalReason
+  category : @spec.FaultCategory?
+  field_errors : Array[(String, String)]
+}
+
+///|
+fn submit_refusal(
+  status : @headless.IntentStatus,
+  category : @spec.FaultCategory?,
+  errors : Array[(String, String)],
+  contract : @headless.OpContract,
+) -> SubmitRefusal? {
+  let reason : BridgeRefusalReason = match status {
+    ConflictRefused => RevisionConflict
+    Abandoned => Abandoned
+    Refused(_) if category is Some(Unauthorized | Forbidden) => AccessRevoked
+    Refused(_) if !errors.is_empty() => InvalidFields
+    Refused(_) => Rejected
+    _ => return None
+  }
   Some({
-    intent_id,
-    outcome: Refused(
-      reason~,
-      category~,
-      field_errors=form.errors.filter(error => !contract.is_write_only(error.0)),
-    ),
+    reason,
+    category,
+    field_errors: errors.filter(error => !contract.is_write_only(error.0)),
   })
 }

@@ -46,6 +46,8 @@ pub(all) enum BridgeRefusalReason {
 #derive(Eq, @debug.Debug)
 pub(all) enum BridgeSubmitOutcome {
   Committed(BridgeReceipt)
+  Reconciled
+  ReceiptUnavailable
   Refused(reason~ : BridgeRefusalReason, category~ : @spec.FaultCategory?, field_errors~ : Array[(String, String)])
 }
 

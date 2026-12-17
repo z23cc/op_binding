@@ -25,7 +25,12 @@ fn issue_reply_schema() -> @schema.Schema[IssueReply] {
     let id = b.req("id", @schema.string(), issue => issue.id)
     let title = b.req("title", @schema.string(), issue => issue.title)
     let revision = b.opt("revision", @schema.string(), issue => issue.revision)
-    let audit = b.opt("audit_note", @schema.string(), issue => issue.audit_note)
+    let audit = b.opt(
+      "audit_note",
+      @schema.string(),
+      issue => issue.audit_note,
+      secret=true,
+    )
     let token = b.opt(
       "token",
       @schema.string(),

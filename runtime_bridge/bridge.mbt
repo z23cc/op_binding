@@ -31,7 +31,7 @@ priv struct Form {
   mut errors : Array[(String, String)]
   mut active : ActiveIntent?
   mut last_submit : UInt64?
-  mut last_fault_category : @spec.FaultCategory?
+  mut last_refusal : SubmitRefusal?
   mut readback : Readback?
   mut conflict_input : Json
 }
@@ -114,7 +114,7 @@ pub fn RuntimeBridge::open_form(
     errors: [],
     active: None,
     last_submit: None,
-    last_fault_category: None,
+    last_refusal: None,
     readback: None,
     conflict_input: Json::null(),
   }
@@ -182,7 +182,7 @@ pub fn RuntimeBridge::submit_form(
   }
   form.errors = []
   form.last_submit = None
-  form.last_fault_category = None
+  form.last_refusal = None
   let write_only : Map[String, String] = Map([])
   for pointer, buffer in form.secrets {
     write_only[pointer] = String::from_array(buffer[:])
