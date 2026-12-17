@@ -22,6 +22,7 @@ pub struct OpContract {
   priv input_schema : @json.Json
   priv required_pointers : Set[String]
   priv write_only_pointers : Set[String]
+  priv receipt_write_only_pointers : Set[String]
   priv normalize_and_redact : (@json.Json) -> Result[
     (@json.Json, @json.Json),
     Array[@schema.FieldError],
@@ -42,6 +43,12 @@ pub fn[I, O, E] OpContract::of_spec(
   collect_required_pointers(input_schema, "", required_pointers)
   let write_only_pointers : Set[String] = Set([])
   collect_write_only_pointers(input_schema, "", write_only_pointers)
+  let receipt_write_only_pointers : Set[String] = Set([])
+  collect_write_only_pointers(
+    spec.output.json_schema(),
+    "",
+    receipt_write_only_pointers,
+  )
   {
     op_name: spec.name,
     contract_rev,
@@ -53,6 +60,7 @@ pub fn[I, O, E] OpContract::of_spec(
     input_schema,
     required_pointers,
     write_only_pointers,
+    receipt_write_only_pointers,
     normalize_and_redact: raw => {
       match spec.input.decode(raw) {
         Ok(value) => Ok((spec.input.encode(value), spec.input.redact(value)))
@@ -248,6 +256,54 @@ fn OpContract::redact_by_pointer(
         )
       }
       Json::array(out)
+    }
+    other => other
+  }
+}
+
+///|
+/// Copies a decoded receipt for display, omitting the output's write-only
+/// fields and any input write-only fields echoed at their original pointers.
+pub fn OpContract::public_receipt_output(
+  self : OpContract,
+  output : @json.Json,
+) -> @json.Json {
+  self.copy_receipt_output(output, "")
+}
+
+///|
+fn OpContract::receipt_field_is_private(
+  self : OpContract,
+  pointer : String,
+) -> Bool {
+  self.is_write_only(pointer) ||
+  self.receipt_write_only_pointers.contains(pointer)
+}
+
+///|
+fn OpContract::copy_receipt_output(
+  self : OpContract,
+  node : @json.Json,
+  pointer : String,
+) -> @json.Json {
+  match node {
+    Object(fields) => {
+      let out : Map[String, @json.Json] = Map([])
+      for key, value in fields {
+        let child = pointer + "/" + @schema.escape_pointer_token(key)
+        if !self.receipt_field_is_private(child) {
+          out[key] = self.copy_receipt_output(value, child)
+        }
+      }
+      Json::object(out)
+    }
+    Array(items) => {
+      let child = pointer + "/-"
+      if self.receipt_field_is_private(child) {
+        Json::array([])
+      } else {
+        Json::array(items.map(item => self.copy_receipt_output(item, child)))
+      }
     }
     other => other
   }

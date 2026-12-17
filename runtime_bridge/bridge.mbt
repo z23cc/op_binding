@@ -30,6 +30,8 @@ priv struct Form {
   secrets : Map[String, Array[Char]]
   mut errors : Array[(String, String)]
   mut active : ActiveIntent?
+  mut last_submit : UInt64?
+  mut last_fault_category : @spec.FaultCategory?
   mut readback : Readback?
   mut conflict_input : Json
 }
@@ -111,6 +113,8 @@ pub fn RuntimeBridge::open_form(
     secrets: Map([]),
     errors: [],
     active: None,
+    last_submit: None,
+    last_fault_category: None,
     readback: None,
     conflict_input: Json::null(),
   }
@@ -177,6 +181,8 @@ pub fn RuntimeBridge::submit_form(
     return ERR_WRITE_GATE_CLOSED
   }
   form.errors = []
+  form.last_submit = None
+  form.last_fault_category = None
   let write_only : Map[String, String] = Map([])
   for pointer, buffer in form.secrets {
     write_only[pointer] = String::from_array(buffer[:])
@@ -197,6 +203,7 @@ pub fn RuntimeBridge::submit_form(
       ERR_WRITE_GATE_CLOSED
     }
     Submitted(intent_id~) => {
+      form.last_submit = Some(intent_id)
       let intent = self.driver.session().intents.get(intent_id).unwrap()
       let handle = self.allocate_handle()
       let read_input = readable_json(

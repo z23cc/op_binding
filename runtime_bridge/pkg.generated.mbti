@@ -2,9 +2,11 @@
 package "z23cc/op_binding/runtime_bridge"
 
 import {
+  "moonbitlang/core/debug",
   "moonbitlang/core/json",
   "z23cc/op_binding/headless",
   "z23cc/op_binding/transport",
+  "z23cc/webbit/spec",
 }
 
 // Values
@@ -23,6 +25,34 @@ pub struct BridgeFormStatus {
   secret_has_value : Bool
   reconcile_revision : String?
   reconcile_error : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub struct BridgeReceipt {
+  op_name : String
+  received_at_seq : UInt64
+  output : @json.Json
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BridgeRefusalReason {
+  InvalidFields
+  RevisionConflict
+  AccessRevoked
+  Rejected
+  Abandoned
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BridgeSubmitOutcome {
+  Committed(BridgeReceipt)
+  Refused(reason~ : BridgeRefusalReason, category~ : @spec.FaultCategory?, field_errors~ : Array[(String, String)])
+}
+
+#derive(Eq, @debug.Debug)
+pub struct BridgeSubmitResult {
+  intent_id : UInt64
+  outcome : BridgeSubmitOutcome
 }
 
 pub struct RuntimeBridge {
@@ -47,6 +77,7 @@ pub fn RuntimeBridge::register_op(Self, @headless.OpContract, @transport.OpRoute
 pub fn RuntimeBridge::resolve_conflict(Self, Int32, Int32, UInt64) -> Int32
 pub fn RuntimeBridge::resolve_frozen(Self, Int32, Int32, UInt64) -> Int32
 pub fn RuntimeBridge::submit_form(Self, Int32, UInt64) -> Int32
+pub fn RuntimeBridge::submit_result(Self, Int32) -> BridgeSubmitResult?
 pub fn RuntimeBridge::validate_field_bind(Self, Int32, String, Bool) -> Int32
 
 // Type aliases

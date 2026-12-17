@@ -15,6 +15,8 @@ struct IssueReply {
   id : String
   title : String
   revision : String?
+  audit_note : String?
+  token : String?
 }
 
 ///|
@@ -23,7 +25,20 @@ fn issue_reply_schema() -> @schema.Schema[IssueReply] {
     let id = b.req("id", @schema.string(), issue => issue.id)
     let title = b.req("title", @schema.string(), issue => issue.title)
     let revision = b.opt("revision", @schema.string(), issue => issue.revision)
-    r => { id: r.get(id), title: r.get(title), revision: r.get(revision), }
+    let audit = b.opt("audit_note", @schema.string(), issue => issue.audit_note)
+    let token = b.opt(
+      "token",
+      @schema.string(),
+      issue => issue.token,
+      secret=true,
+    )
+    r => {
+      id: r.get(id),
+      title: r.get(title),
+      revision: r.get(revision),
+      audit_note: r.get(audit),
+      token: r.get(token),
+    }
   })
 }
 
@@ -110,16 +125,19 @@ fn issue_bridge(
   snapshot_of? : (Json) -> @headless.ServerSnapshot?,
   key_prefix~ : String = "bridge-key",
   revision_pointer~ : String? = Some("/expected_revision"),
+  subject~ : String = "bridge-test",
+  credentials~ : @transport.Credentials = @transport.Credentials::none(),
 ) -> RuntimeBridge raise {
   let bridge = RuntimeBridge::new(
     identity=@headless.IntentScope::new(
       service_origin="https://issues.example",
       tenant="acme",
-      subject="bridge-test",
+      subject~,
     ),
     keys=@headless.KeyMint::new(
       @headless.SequenceKeySource::new(prefix=key_prefix),
     ),
+    credentials~,
   )
   let write = issue_edit_spec()
   assert_eq(

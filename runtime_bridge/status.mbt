@@ -53,6 +53,9 @@ fn RuntimeBridge::collect_events(
           pointers.push(pointer)
         }
         form.errors = safe_field_errors(draft.contract(), pointers)
+        if !intent.is_pending() {
+          form.last_fault_category = fault.map(value => value.category)
+        }
       }
     }
     if !intent.is_pending() {

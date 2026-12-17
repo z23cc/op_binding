@@ -2,9 +2,10 @@ import {
   "z23cc/op_binding/headless",
   "z23cc/op_binding/transport",
   "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
 }
 
 import {
+  "moonbitlang/core/debug",
   "moonbitlang/core/encoding/utf8",
-  "z23cc/webbit/spec",
 } for "wbtest"
