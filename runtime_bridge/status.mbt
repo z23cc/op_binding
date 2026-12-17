@@ -43,6 +43,7 @@ fn RuntimeBridge::collect_events(
       continue
     }
     let mut category = None
+    let mut committed = false
     for event in events {
       if event is Settled(intent_id~, decision~, fault~) &&
         intent_id == active.id {
@@ -55,6 +56,7 @@ fn RuntimeBridge::collect_events(
         }
         form.errors = safe_field_errors(draft.contract(), pointers)
         category = fault.map(value => value.category)
+        committed = decision is Committed(_)
       }
     }
     if !intent.is_pending() {
@@ -71,6 +73,14 @@ fn RuntimeBridge::collect_events(
       self.retire_intent(form)
       if intent.status is (Succeeded | Abandoned) {
         self.clear_secrets(form)
+      }
+      if committed &&
+        !draft.dirty &&
+        draft.edit_gen == intent.submitted_edit_gen {
+        // Secret cleanup is part of settling the submitted version.
+        form.last_committed_draft = self.driver
+          .draft(form.id)
+          .map(current => current.edit_gen)
       }
     }
   }

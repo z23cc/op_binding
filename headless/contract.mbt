@@ -267,7 +267,39 @@ pub fn OpContract::public_receipt_output(
   self : OpContract,
   output : @json.Json,
 ) -> @json.Json? {
-  (self.redact_receipt_output)(output)
+  guard !self.is_write_only("") else { return None }
+  (self.redact_receipt_output)(output).map(redacted => {
+    self.omit_echoed_write_only(redacted, "")
+  })
+}
+
+///|
+fn OpContract::omit_echoed_write_only(
+  self : OpContract,
+  value : @json.Json,
+  pointer : String,
+) -> @json.Json {
+  match value {
+    Object(fields) => {
+      let output = Map([])
+      for key, child in fields {
+        let path = pointer + "/" + @schema.escape_pointer_token(key)
+        if !self.is_write_only(path) {
+          output[key] = self.omit_echoed_write_only(child, path)
+        }
+      }
+      Json::object(output)
+    }
+    Array(items) => {
+      let path = pointer + "/-"
+      if self.is_write_only(path) {
+        Json::array([])
+      } else {
+        Json::array(items.map(item => self.omit_echoed_write_only(item, path)))
+      }
+    }
+    _ => value
+  }
 }
 
 ///|

@@ -97,6 +97,28 @@ fn RuntimeBridge::committed_outcome(
 }
 
 ///|
+/// Whether a committed submission still owns the clean draft of its form.
+/// The generation check also rejects edits that returned to their old value.
+pub fn RuntimeBridge::is_committed_draft(
+  self : RuntimeBridge,
+  form_h : Int32,
+  intent_id : UInt64,
+) -> Bool {
+  self.forms.get(form_h)
+  is Some(
+    {
+      id,
+      last_submit: Some(latest),
+      last_committed_draft: Some(generation),
+      ..
+    },
+  ) &&
+  latest == intent_id &&
+  self.driver.draft(id) is Some(draft) &&
+  draft.edit_gen == generation
+}
+
+///|
 priv struct SubmitRefusal {
   reason : BridgeRefusalReason
   category : @spec.FaultCategory?

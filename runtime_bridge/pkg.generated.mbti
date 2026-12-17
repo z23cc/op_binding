@@ -68,6 +68,7 @@ pub fn RuntimeBridge::apply_write_only_edit(Self, Int32, String, String) -> Int3
 pub fn RuntimeBridge::close_form(Self, Int32) -> Int32
 pub fn RuntimeBridge::form_status(Self, Int32) -> BridgeFormStatus?
 pub fn RuntimeBridge::form_status_json(Self, Int32) -> String
+pub fn RuntimeBridge::is_committed_draft(Self, Int32, UInt64) -> Bool
 pub fn RuntimeBridge::new(identity~ : @headless.IntentScope, keys~ : @headless.KeyMint, credentials? : @transport.Credentials) -> Self
 pub fn RuntimeBridge::op_pointer_kind(Self, String, String) -> Int32
 pub fn RuntimeBridge::open_form(Self, String, String, String) -> Int32

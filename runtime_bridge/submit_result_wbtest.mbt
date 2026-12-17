@@ -29,6 +29,7 @@ test "submit results track the latest intent and publish only readable receipt o
     Some("Bearer " + token),
   )
   let first = bridge.submit_result(form).unwrap()
+  assert_true(bridge.is_committed_draft(form, first.intent_id))
   guard first.outcome is Committed(receipt) else {
     fail("expected a committed write")
   }
@@ -40,12 +41,13 @@ test "submit results track the latest intent and publish only readable receipt o
       "id": Json::string("ISS-41"),
       "title": Json::string("First write"),
       "revision": Json::string("r2"),
-      "audit_note": Json::string("[REDACTED]"),
       "token": Json::string("[REDACTED]"),
     }),
   )
   assert_false(@debug.to_string(first).contains(token))
   assert_false(@debug.to_string(first).contains(audit))
+  assert_eq(bridge.apply_text_edit(form, "/title", "Second write"), 0)
+  assert_false(bridge.is_committed_draft(form, first.intent_id))
   assert_eq(bridge.submit_form(form, 1UL), 0)
   assert_true(bridge.submit_result(form) is None)
   wire.otherwise(issue_reply("Second write", revision="r3"))
@@ -261,4 +263,34 @@ test "private-only validation has a stable refusal without public field errors" 
   assert_false(@debug.to_string(result).contains(marker))
   assert_eq(bridge.apply_write_only_edit(form, "/audit_note", "Revised"), 0)
   assert_eq(bridge.submit_result(form), Some(result))
+}
+
+///|
+test "plain output at an input write-only path is omitted from the receipt" {
+  let bridge = issue_bridge()
+  let form = open_issue(bridge)
+  let wire = @transport.FakeTransport::new()
+  let marker = "TEST-ONLY"
+  assert_eq(bridge.apply_write_only_edit(form, "/audit_note", marker), 0)
+  assert_eq(bridge.submit_form(form, 0UL), 0)
+  wire.otherwise(
+    @transport.FakeReply::ok(
+      Json::object({
+        "id": Json::string("ISS-41"),
+        "title": Json::string("Public"),
+        "audit_note": Json::string(marker),
+      }),
+    ),
+  )
+  bridge.pump(wire, 0UL)
+  guard bridge.submit_result(form).unwrap().outcome is Committed(receipt) else {
+    fail("expected a receipt")
+  }
+  assert_eq(
+    receipt.output,
+    Json::object({
+      "id": Json::string("ISS-41"),
+      "title": Json::string("Public"),
+    }),
+  )
 }
