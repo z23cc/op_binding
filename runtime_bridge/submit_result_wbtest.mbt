@@ -217,6 +217,8 @@ test "an incompatible receipt yields a terminal result without disclosing its pa
   wire.otherwise(@transport.FakeReply::ok(Json::string("TEST-ONLY")))
   bridge.pump(wire, 0UL)
   assert_eq(bridge.submit_result(form).unwrap().outcome, ReceiptUnavailable)
+  assert_eq(bridge.receipt_history.length(), 1)
+  assert_eq(bridge.recent_receipts(), [])
 }
 
 ///|
