@@ -495,10 +495,12 @@ test "confirmed reconciliation of an unversioned operation can clear its draft" 
 ///|
 test "conflict refresh records failures and fetches a snapshot without choosing an action" {
   for action in [1, 2, 3] {
-    let bridge = issue_bridge()
+    let bridge = issue_bridge(conflict_projection=true)
     let fake = @transport.FakeTransport::new()
     let form = open_conflicting_issue(bridge, fake)
     assert_false(bridge.draft_metadata(form).unwrap().conflict_ready)
+    assert_true(bridge.conflict_snapshot_pointers(form) is None)
+    assert_true(bridge.conflict_snapshot_pointers(-1) is None)
     assert_eq(bridge.refresh_conflict(form, 2UL), 0)
     fake.otherwise(@transport.FakeReply::timeout())
     bridge.pump(fake, 2UL)
@@ -509,6 +511,9 @@ test "conflict refresh records failures and fetches a snapshot without choosing 
     assert_issue_read(fake)
     let metadata = bridge.draft_metadata(form).unwrap()
     assert_true(metadata.conflict_ready)
+    let before = issue_status(bridge, form)
+    assert_eq(bridge.conflict_snapshot_pointers(form), Some(["/id", "/title"]))
+    assert_eq(issue_status(bridge, form), before)
     assert_false(metadata.conflict_read_failed)
     assert_issue_draft(bridge, form, "r1", "Local edit", true)
     assert_eq(bridge.resolve_conflict(form, action, 4UL), 0)
@@ -560,4 +565,48 @@ test "draft metadata uses the real generation and distinguishes frozen intents" 
     )
     assert_eq(metadata.base_revision, Some("r1"))
   }
+}
+
+///|
+test "conflict pointer projection excludes input and output write-only names" {
+  let bridge = issue_bridge(conflict_projection=true, snapshot_of=_ => {
+    Some(
+      @headless.ServerSnapshot::new(revision="r2", values={
+        "/id": RawText("ISS-41"),
+        "/title": RawText("PRIVATE OUTPUT"),
+        "/audit_note": RawText("PRIVATE INPUT"),
+        "/DYNAMIC-SECRET-NAME": RawText("PRIVATE NAME"),
+      }),
+    )
+  })
+  let output : @schema.Schema[(String, String)] = @schema.object(b => {
+    let id = b.req("id", @schema.string(), pair => pair.0)
+    let title = b.req("title", @schema.string().secret(), pair => pair.1)
+    r => (r.get(id), r.get(title))
+  })
+  bridge.contracts["issue_edit"] = @headless.OpContract::of_spec_with_conflict_snapshot(
+    receipt_fixture_spec(output),
+    contract_rev="v1",
+    revision_pointer="/expected_revision",
+  )
+  let form = open_conflicting_issue(bridge, @transport.FakeTransport::new())
+  let before = issue_status(bridge, form)
+  assert_eq(bridge.conflict_snapshot_pointers(form), Some(["/id"]))
+  assert_eq(issue_status(bridge, form), before)
+}
+
+///|
+test "normal contracts do not project even a latched conflict snapshot" {
+  let bridge = issue_bridge()
+  let wire = @transport.FakeTransport::new()
+  let form = open_conflicting_issue(bridge, wire)
+  assert_eq(bridge.refresh_conflict(form, 1UL), 0)
+  wire.otherwise(issue_reply("Remote", revision="r2"))
+  bridge.pump(wire, 1UL)
+  assert_true(bridge.draft_metadata(form).unwrap().conflict_ready)
+  let before = issue_status(bridge, form)
+  assert_true(bridge.conflict_snapshot_pointers(form) is None)
+  assert_eq(issue_status(bridge, form), before)
+  assert_eq(bridge.resolve_conflict(form, 2, 2UL), 0)
+  assert_issue_draft(bridge, form, "r2", "Local edit", true)
 }

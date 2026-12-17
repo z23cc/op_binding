@@ -20,6 +20,7 @@ pub struct OpContract {
   revision_pointer : String?
   priv conflict_codes : Array[String]
   priv input_schema : @json.Json
+  priv conflict_output_schema : @json.Json?
   priv required_pointers : Set[String]
   priv write_only_pointers : Set[String]
   priv redact_receipt_output : (@json.Json) -> @json.Json?
@@ -52,6 +53,7 @@ pub fn[I, O, E] OpContract::of_spec(
     revision_pointer,
     conflict_codes: copy_array(conflict_codes),
     input_schema,
+    conflict_output_schema: None,
     required_pointers,
     write_only_pointers,
     redact_receipt_output: raw => {
@@ -67,6 +69,28 @@ pub fn[I, O, E] OpContract::of_spec(
       }
     },
   }
+}
+
+///|
+/// Freezes a contract with the output schema needed for conflict diagnostics.
+pub fn[I, O, E] OpContract::of_spec_with_conflict_snapshot(
+  spec : @spec.OpSpec[I, O, E],
+  contract_rev~ : String,
+  revision_pointer? : String,
+  conflict_codes~ : Array[String] = ["revision_conflict"],
+) -> OpContract {
+  let contract = OpContract::of_spec(
+    spec,
+    contract_rev~,
+    revision_pointer?,
+    conflict_codes~,
+  )
+  { ..contract, conflict_output_schema: Some(spec.output.json_schema()), }
+}
+
+///|
+pub fn OpContract::has_conflict_output_schema(self : OpContract) -> Bool {
+  self.conflict_output_schema is Some(_)
 }
 
 ///|
@@ -376,4 +400,47 @@ fn collect_write_only_pointers(
   if fields.get("items") is Some(child) {
     collect_write_only_pointers(child, pointer + "/-", out)
   }
+}
+
+///|
+/// Whether a snapshot pointer names a declared, readable field. Unknown keys
+/// from dynamic maps are excluded: their names can themselves be user data.
+pub fn OpContract::declares_readable_pointer(
+  self : OpContract,
+  pointer : String,
+  output~ : Bool = false,
+) -> Bool {
+  guard pointer.has_prefix("/") else { return false }
+  let root = if output {
+    guard self.conflict_output_schema is Some(schema) else { return false }
+    schema
+  } else {
+    self.input_schema
+  }
+  let mut node = root
+  for token in pointer[1:].split("/") {
+    let key = unescape_pointer_token(token.to_owned())
+    guard public_schema_node(node) is Some(fields) else { return false }
+    let next = match fields.get("properties") {
+      Some(Object(props)) => props.get(key)
+      _ if is_all_digits(key) => fields.get("items")
+      _ => None
+    }
+    guard next is Some(child) else { return false }
+    node = child
+  }
+  public_schema_node(node) is Some(_)
+}
+
+///|
+fn public_schema_node(node : @json.Json) -> Map[String, @json.Json]? {
+  guard node is Object(fields) && !(fields.get("writeOnly") is Some(True)) else {
+    return None
+  }
+  if fields.get("anyOf") is Some(_) {
+    let child = @schema.unwrap_nullable_schema(node)
+    guard !physical_equal(child, node) else { return None }
+    return public_schema_node(child)
+  }
+  Some(fields)
 }
