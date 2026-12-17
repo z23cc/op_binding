@@ -13,6 +13,7 @@ pub struct BridgeReceipt {
 /// codes and unknown field pointers may contain echoed input.
 #derive(Eq, Debug)
 pub(all) enum BridgeRefusalReason {
+  /// At least one public field error is available.
   InvalidFields
   RevisionConflict
   AccessRevoked
@@ -24,7 +25,9 @@ pub(all) enum BridgeRefusalReason {
 #derive(Eq, Debug)
 pub(all) enum BridgeSubmitOutcome {
   Committed(BridgeReceipt)
+  /// Confirmed by the caller without a server receipt.
   Reconciled
+  /// The write committed, but the receipt has no safe output projection.
   ReceiptUnavailable
   Refused(
     reason~ : BridgeRefusalReason,
@@ -107,17 +110,14 @@ fn submit_refusal(
   errors : Array[(String, String)],
   contract : @headless.OpContract,
 ) -> SubmitRefusal? {
+  let field_errors = errors.filter(error => !contract.is_write_only(error.0))
   let reason : BridgeRefusalReason = match status {
     ConflictRefused => RevisionConflict
     Abandoned => Abandoned
     Refused(_) if category is Some(Unauthorized | Forbidden) => AccessRevoked
-    Refused(_) if !errors.is_empty() => InvalidFields
+    Refused(_) if !field_errors.is_empty() => InvalidFields
     Refused(_) => Rejected
     _ => return None
   }
-  Some({
-    reason,
-    category,
-    field_errors: errors.filter(error => !contract.is_write_only(error.0)),
-  })
+  Some({ reason, category, field_errors, })
 }

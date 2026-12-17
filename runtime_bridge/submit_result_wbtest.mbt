@@ -237,3 +237,28 @@ test "manual reconciliation settles the original intent without a receipt" {
     session.receipts.for_intent(submitted, scope=session.identity) is None,
   )
 }
+
+///|
+test "private-only validation has a stable refusal without public field errors" {
+  let bridge = issue_bridge()
+  let form = open_issue(bridge)
+  let wire = @transport.FakeTransport::new()
+  let marker = "TEST-ONLY"
+  assert_eq(bridge.apply_write_only_edit(form, "/audit_note", marker), 0)
+  assert_eq(bridge.submit_form(form, 0UL), 0)
+  wire.otherwise(
+    @transport.FakeReply::field_errors(
+      [{ pointer: "/audit_note", code: marker, message: marker, }],
+      code=marker,
+    ),
+  )
+  bridge.pump(wire, 0UL)
+  let result = bridge.submit_result(form).unwrap()
+  assert_eq(
+    result.outcome,
+    Refused(reason=Rejected, category=Some(Validation), field_errors=[]),
+  )
+  assert_false(@debug.to_string(result).contains(marker))
+  assert_eq(bridge.apply_write_only_edit(form, "/audit_note", "Revised"), 0)
+  assert_eq(bridge.submit_result(form), Some(result))
+}
