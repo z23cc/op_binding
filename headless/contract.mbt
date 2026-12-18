@@ -160,6 +160,26 @@ fn OpContract::normalize_array_tokens(
 }
 
 ///|
+/// Privacy projections stop at the first writeOnly marker, including wrappers.
+fn unwrap_nullable(
+  node : @json.Json,
+  stop_at_write_only~ : Bool = false,
+) -> @json.Json {
+  let mut current = node
+  while current is Object(fields) && fields.get("anyOf") is Some(_) {
+    if stop_at_write_only && fields.get("writeOnly") is Some(True) {
+      break
+    }
+    let child = @schema.unwrap_nullable_schema(current)
+    if physical_equal(child, current) {
+      break
+    }
+    current = child
+  }
+  current
+}
+
+///|
 /// Resolve the locked schema node addressed by an RFC 6901 `pointer`, so raw
 /// text is coerced with the same property schema the server will decode with.
 pub fn OpContract::schema_at(
@@ -167,7 +187,7 @@ pub fn OpContract::schema_at(
   pointer : String,
   allow_array_items~ : Bool = true,
 ) -> @json.Json? {
-  let mut node = @schema.unwrap_nullable_schema(self.input_schema)
+  let mut node = unwrap_nullable(self.input_schema)
   if pointer == "" {
     return Some(deep_copy_json(node))
   }
@@ -182,7 +202,7 @@ pub fn OpContract::schema_at(
       _ => None
     }
     guard next is Some(child) else { return None }
-    node = @schema.unwrap_nullable_schema(child)
+    node = unwrap_nullable(child)
   }
   // Copied out: the locked schema is the contract this form is bound to, and a
   // caller editing the node in place would be editing that contract.
@@ -343,7 +363,7 @@ fn collect_required_pointers(
   pointer : String,
   out : Set[String],
 ) -> Unit {
-  guard @schema.unwrap_nullable_schema(node) is Object(fields) else { return }
+  guard unwrap_nullable(node) is Object(fields) else { return }
   if fields.get("required") is Some(Array(names)) {
     for name in names {
       if name is String(key) {
@@ -374,17 +394,12 @@ fn collect_write_only_pointers(
   pointer : String,
   out : Set[String],
 ) -> Unit {
-  guard node is Object(fields) else { return }
+  guard unwrap_nullable(node, stop_at_write_only=true) is Object(fields) else {
+    return
+  }
   if fields.get("writeOnly") is Some(True) {
     out.insert(pointer)
     return
-  }
-  if fields.get("anyOf") is Some(_) {
-    let child = @schema.unwrap_nullable_schema(node)
-    if !physical_equal(child, node) {
-      collect_write_only_pointers(child, pointer, out)
-      return
-    }
   }
   if fields.get("properties") is Some(Object(props)) {
     for key, child in props {
@@ -432,13 +447,10 @@ pub fn OpContract::declares_readable_pointer(
 
 ///|
 fn public_schema_node(node : @json.Json) -> Map[String, @json.Json]? {
-  guard node is Object(fields) && !(fields.get("writeOnly") is Some(True)) else {
+  guard unwrap_nullable(node, stop_at_write_only=true) is Object(fields) &&
+    !(fields.get("writeOnly") is Some(True)) &&
+    fields.get("anyOf") is None else {
     return None
-  }
-  if fields.get("anyOf") is Some(_) {
-    let child = @schema.unwrap_nullable_schema(node)
-    guard !physical_equal(child, node) else { return None }
-    return public_schema_node(child)
   }
   Some(fields)
 }

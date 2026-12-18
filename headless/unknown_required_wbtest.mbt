@@ -26,3 +26,33 @@ test "a required name with no declared property yields a pointer with no schema"
   assert_true(contract.schema_at("/unbound") is None)
   assert_false(contract.is_write_only("/unbound"))
 }
+
+///|
+test "required pointers include fields inside nested nullable wrappers" {
+  let row : @schema.Schema[String] = @schema.object(b => {
+    let name = b.req("name", @schema.string(), value => value)
+    r => r.get(name)
+  })
+  let input = @schema.object(b => {
+    let rows = b.req(
+      "rows",
+      @schema.nullable(@schema.nullable(@schema.array(row))),
+      value => value,
+    )
+    r => r.get(rows)
+  })
+  let spec : @spec.OpSpec[_, Unit, Error] = @spec.OpSpec::new(
+    name="nullable_rows",
+    summary="Replace rows",
+    effect=Mutating,
+    replay=Required,
+    input~,
+    output=@schema.empty_object(),
+  )
+  let contract = OpContract::of_spec(spec, contract_rev="1")
+  assert_eq(contract.required_pointers(), ["/rows", "/rows/-/name"])
+  assert_true(contract.schema_at("/rows/0/name") is Some(_))
+  assert_true(
+    contract.schema_at("/rows/0/name", allow_array_items=false) is None,
+  )
+}
