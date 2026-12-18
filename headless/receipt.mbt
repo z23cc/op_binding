@@ -53,20 +53,30 @@ pub fn HaltedReceipt::raw_payload(self : HaltedReceipt) -> @json.Json {
 }
 
 ///|
-/// Append-only receipt log, plus one halt latch per identity.
+/// Receipt log in received order, bounded by `SETTLED_RETENTION_LIMIT`, plus
+/// one halt latch per identity.
 pub struct ReceiptLedger {
   /// Monotonic across the whole session and never reset, not even on an
   /// identity switch, so receipts stay orderable against the drafts they came
   /// from.
   next_received_at_seq : UInt64
   priv records : Array[ReceiptRecord]
+  /// The same records by intent. An intent settles at most once, so it has at
+  /// most one receipt.
+  priv by_intent : Map[UInt64, ReceiptRecord]
   priv halts : Array[HaltedReceipt]
   priv archived : Array[HaltedReceipt]
 }
 
 ///|
 pub fn ReceiptLedger::new() -> ReceiptLedger {
-  { next_received_at_seq: 1UL, records: [], halts: [], archived: [], }
+  {
+    next_received_at_seq: 1UL,
+    records: [],
+    by_intent: Map([]),
+    halts: [],
+    archived: [],
+  }
 }
 
 ///|
@@ -90,12 +100,7 @@ pub fn ReceiptLedger::for_intent(
   intent_id : UInt64,
   scope~ : IntentScope,
 ) -> ReceiptRecord? {
-  for record in self.records {
-    if record.intent_id == intent_id && record.scope == scope {
-      return Some(record)
-    }
-  }
-  None
+  self.by_intent.get(intent_id).filter(record => record.scope == scope)
 }
 
 ///|
@@ -164,8 +169,15 @@ fn ReceiptLedger::record(
     records.push(existing)
   }
   records.push(record)
+  let by_intent = copy_map(self.by_intent)
+  by_intent[intent_id] = record
   (
-    { ..self, next_received_at_seq: self.next_received_at_seq + 1UL, records, },
+    {
+      ..self,
+      next_received_at_seq: self.next_received_at_seq + 1UL,
+      records,
+      by_intent,
+    },
     record,
   )
 }

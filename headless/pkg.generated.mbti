@@ -9,6 +9,7 @@ import {
 }
 
 // Values
+pub const SETTLED_RETENTION_LIMIT : Int32 = 64
 
 // Errors
 

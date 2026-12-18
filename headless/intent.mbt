@@ -168,16 +168,24 @@ pub fn FrozenIntent::is_pending(self : FrozenIntent) -> Bool {
 }
 
 ///|
-/// Ledger of every intent this session froze.
+/// Ledger of the intents this session froze: every pending one, and settled
+/// ones up to `SETTLED_RETENTION_LIMIT`.
 pub struct IntentLedger {
   next_intent_id : UInt64
   next_request_seq : UInt64
   priv intents : Map[UInt64, FrozenIntent]
+  /// Settled intents, oldest settlement first.
+  priv settled_order : Array[UInt64]
 }
 
 ///|
 pub fn IntentLedger::new() -> IntentLedger {
-  { next_intent_id: 1UL, next_request_seq: 1UL, intents: Map([]), }
+  {
+    next_intent_id: 1UL,
+    next_request_seq: 1UL,
+    intents: Map([]),
+    settled_order: [],
+  }
 }
 
 ///|
@@ -264,6 +272,7 @@ fn IntentLedger::freeze(
   intents[intent.intent_id] = intent
   (
     {
+      ..self,
       next_intent_id: self.next_intent_id + 1UL,
       next_request_seq: self.next_request_seq + 1UL,
       intents,
@@ -406,12 +415,20 @@ fn IntentLedger::apply_event(
     Some(intent) =>
       match intent.step(event) {
         None => self
-        Some(next) =>
-          if next.transient_input && !next.is_pending() {
+        Some(next) => {
+          let ledger = if next.transient_input && !next.is_pending() {
             self.replace({ ..next, canonical_json: Json::null(), })
           } else {
             self.replace(next)
           }
+          if intent.is_pending() && !next.is_pending() {
+            let settled_order = copy_array(self.settled_order)
+            settled_order.push(intent_id)
+            { ..ledger, settled_order, }
+          } else {
+            ledger
+          }
+        }
       }
   }
 }

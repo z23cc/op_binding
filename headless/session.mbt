@@ -175,7 +175,7 @@ pub fn BindingSession::close_form(
   let drafts = copy_map(self.drafts)
   drafts.remove(form_instance_id)
   let intents = self.intents.clear_closed_input(form_instance_id)
-  { ..self, drafts, intents, }
+  { ..self, drafts, intents, }.enforce_retention()
 }
 
 ///|
@@ -292,7 +292,7 @@ pub fn BindingSession::submit(
     transient_input=!write_only.is_empty(),
   )
   (
-    { ..self, keys, intents, },
+    { ..self, keys, intents, }.enforce_retention(),
     Submitted(intent_id=intent.intent_id),
     [SendIntent(intent_id=intent.intent_id)],
   )
@@ -310,6 +310,16 @@ fn BindingSession::block(
 /// Settle a submitted intent against what the transport observed. This is the
 /// whole failure-recovery matrix; every branch is reachable from here.
 pub fn BindingSession::settle(
+  self : BindingSession,
+  intent_id : UInt64,
+  signal : ResponseSignal,
+) -> (BindingSession, SettleDecision, Array[Effect]) {
+  let (session, decision, effects) = self.settle_reply(intent_id, signal)
+  (session.enforce_retention(), decision, effects)
+}
+
+///|
+fn BindingSession::settle_reply(
   self : BindingSession,
   intent_id : UInt64,
   signal : ResponseSignal,
@@ -603,6 +613,19 @@ pub fn BindingSession::resolve(
   action : ReconcileAction,
   reconciled_snapshot? : ServerSnapshot,
 ) -> (BindingSession, Array[Effect]) {
+  let (session, effects) = self.apply_resolution(
+    intent_id, action, reconciled_snapshot,
+  )
+  (session.enforce_retention(), effects)
+}
+
+///|
+fn BindingSession::apply_resolution(
+  self : BindingSession,
+  intent_id : UInt64,
+  action : ReconcileAction,
+  reconciled_snapshot : ServerSnapshot?,
+) -> (BindingSession, Array[Effect]) {
   guard self.intents.get(intent_id) is Some(intent) else { return (self, []) }
   // These are exits from a frozen item only. A settled or abandoned intent has
   // no key left to replay, and reviving one would issue the write twice.
@@ -770,7 +793,7 @@ pub fn BindingSession::switch_identity(
       identity,
       intents,
       resources: self.resources.clear_for_new_epoch(),
-    },
+    }.enforce_retention(),
     [CancelInFlight, ClearResources, Notice(AccessRevoked)],
   )
 }
@@ -788,7 +811,7 @@ pub fn BindingSession::revoke_access(
     reason=ScopeClosed,
   )
   (
-    { ..self, intents, resources: self.resources.clear_for_new_epoch(), },
+    { ..self, intents, resources: self.resources.clear_for_new_epoch(), }.enforce_retention(),
     AccessRevoked,
     [CancelInFlight, ClearResources, Notice(AccessRevoked)],
   )
