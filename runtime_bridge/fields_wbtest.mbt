@@ -20,10 +20,17 @@ struct IssueReply {
 }
 
 ///|
-fn issue_reply_schema() -> @schema.Schema[IssueReply] {
+fn issue_reply_schema(
+  private_title~ : Bool = false,
+) -> @schema.Schema[IssueReply] {
   @schema.object(b => {
     let id = b.req("id", @schema.string(), issue => issue.id)
-    let title = b.req("title", @schema.string(), issue => issue.title)
+    let title = b.req(
+      "title",
+      @schema.string(),
+      issue => issue.title,
+      secret=private_title,
+    )
     let revision = b.opt("revision", @schema.string(), issue => issue.revision)
     let audit = b.opt("audit_note", @schema.string(), issue => issue.audit_note)
     let token = b.opt(
@@ -126,6 +133,7 @@ fn issue_bridge(
   key_prefix~ : String = "bridge-key",
   revision_pointer~ : String? = Some("/expected_revision"),
   subject~ : String = "bridge-test",
+  conflict_projection~ : Bool = false,
   credentials~ : @transport.Credentials = @transport.Credentials::none(),
 ) -> RuntimeBridge raise {
   let bridge = RuntimeBridge::new(
@@ -140,9 +148,18 @@ fn issue_bridge(
     credentials~,
   )
   let write = issue_edit_spec()
+  let write_contract = if conflict_projection {
+    @headless.OpContract::of_spec_with_conflict_snapshot(
+      write,
+      contract_rev="v1",
+      revision_pointer?,
+    )
+  } else {
+    @headless.OpContract::of_spec(write, contract_rev="v1", revision_pointer?)
+  }
   assert_eq(
     bridge.register_op(
-      @headless.OpContract::of_spec(write, contract_rev="v1", revision_pointer?),
+      write_contract,
       @transport.OpRoute::of_spec(
         write,
         revision_of=issue_revision,
@@ -152,9 +169,17 @@ fn issue_bridge(
     0,
   )
   let read = issue_get_spec()
+  let read_contract = if conflict_projection {
+    @headless.OpContract::of_spec_with_conflict_snapshot(
+      read,
+      contract_rev="v1",
+    )
+  } else {
+    @headless.OpContract::of_spec(read, contract_rev="v1")
+  }
   assert_eq(
     bridge.register_op(
-      @headless.OpContract::of_spec(read, contract_rev="v1"),
+      read_contract,
       @transport.OpRoute::of_spec(read, revision_of=issue_revision).unwrap(),
     ),
     0,

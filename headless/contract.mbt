@@ -20,6 +20,7 @@ pub struct OpContract {
   revision_pointer : String?
   priv conflict_codes : Array[String]
   priv input_schema : @json.Json
+  priv conflict_output_schema : @json.Json?
   priv required_pointers : Set[String]
   priv write_only_pointers : Set[String]
   /// The canonical and the redacted encoding of one decoded output, or `None`
@@ -54,6 +55,7 @@ pub fn[I, O, E] OpContract::of_spec(
     revision_pointer,
     conflict_codes: copy_array(conflict_codes),
     input_schema,
+    conflict_output_schema: None,
     required_pointers,
     write_only_pointers,
     output_views: raw => {
@@ -70,6 +72,28 @@ pub fn[I, O, E] OpContract::of_spec(
       }
     },
   }
+}
+
+///|
+/// Freezes a contract with the output schema needed for conflict diagnostics.
+pub fn[I, O, E] OpContract::of_spec_with_conflict_snapshot(
+  spec : @spec.OpSpec[I, O, E],
+  contract_rev~ : String,
+  revision_pointer? : String,
+  conflict_codes~ : Array[String] = ["revision_conflict"],
+) -> OpContract {
+  let contract = OpContract::of_spec(
+    spec,
+    contract_rev~,
+    revision_pointer?,
+    conflict_codes~,
+  )
+  { ..contract, conflict_output_schema: Some(spec.output.json_schema()), }
+}
+
+///|
+pub fn OpContract::has_conflict_output_schema(self : OpContract) -> Bool {
+  self.conflict_output_schema is Some(_)
 }
 
 ///|
@@ -139,6 +163,26 @@ fn OpContract::normalize_array_tokens(
 }
 
 ///|
+/// Privacy projections stop at the first writeOnly marker, including wrappers.
+fn unwrap_nullable(
+  node : @json.Json,
+  stop_at_write_only~ : Bool = false,
+) -> @json.Json {
+  let mut current = node
+  while current is Object(fields) && fields.get("anyOf") is Some(_) {
+    if stop_at_write_only && fields.get("writeOnly") is Some(True) {
+      break
+    }
+    let child = @schema.unwrap_nullable_schema(current)
+    if physical_equal(child, current) {
+      break
+    }
+    current = child
+  }
+  current
+}
+
+///|
 /// Resolve the locked schema node addressed by an RFC 6901 `pointer`, so raw
 /// text is coerced with the same property schema the server will decode with.
 pub fn OpContract::schema_at(
@@ -146,7 +190,7 @@ pub fn OpContract::schema_at(
   pointer : String,
   allow_array_items~ : Bool = true,
 ) -> @json.Json? {
-  let mut node = @schema.unwrap_nullable_schema(self.input_schema)
+  let mut node = unwrap_nullable(self.input_schema)
   if pointer == "" {
     return Some(deep_copy_json(node))
   }
@@ -161,7 +205,7 @@ pub fn OpContract::schema_at(
       _ => None
     }
     guard next is Some(child) else { return None }
-    node = @schema.unwrap_nullable_schema(child)
+    node = unwrap_nullable(child)
   }
   // Copied out: the locked schema is the contract this form is bound to, and a
   // caller editing the node in place would be editing that contract.
@@ -406,7 +450,7 @@ fn collect_required_pointers(
   pointer : String,
   out : Set[String],
 ) -> Unit {
-  guard @schema.unwrap_nullable_schema(node) is Object(fields) else { return }
+  guard unwrap_nullable(node) is Object(fields) else { return }
   if fields.get("required") is Some(Array(names)) {
     for name in names {
       if name is String(key) {
@@ -437,16 +481,9 @@ fn collect_write_only_pointers(
   pointer : String,
   out : Set[String],
 ) -> Unit {
-  // `nullable(x).secret()` leaves the marker on the `anyOf` wrapper, while
-  // `nullable(x.secret())` leaves it on the inner branch that
-  // `unwrap_nullable_schema` returns. Check the raw node first, then the
-  // unwrapped one, or a nullable secret leaks.
-  if node is Object(raw) && raw.get("writeOnly") is Some(True) {
-    out.insert(pointer)
+  guard unwrap_nullable(node, stop_at_write_only=true) is Object(fields) else {
     return
   }
-  let unwrapped = @schema.unwrap_nullable_schema(node)
-  guard unwrapped is Object(fields) else { return }
   if fields.get("writeOnly") is Some(True) {
     out.insert(pointer)
     return
@@ -463,4 +500,44 @@ fn collect_write_only_pointers(
   if fields.get("items") is Some(child) {
     collect_write_only_pointers(child, pointer + "/-", out)
   }
+}
+
+///|
+/// Whether a snapshot pointer names a declared, readable field. Unknown keys
+/// from dynamic maps are excluded: their names can themselves be user data.
+pub fn OpContract::declares_readable_pointer(
+  self : OpContract,
+  pointer : String,
+  output~ : Bool = false,
+) -> Bool {
+  guard pointer.has_prefix("/") else { return false }
+  let root = if output {
+    guard self.conflict_output_schema is Some(schema) else { return false }
+    schema
+  } else {
+    self.input_schema
+  }
+  let mut node = root
+  for token in pointer[1:].split("/") {
+    let key = unescape_pointer_token(token.to_owned())
+    guard public_schema_node(node) is Some(fields) else { return false }
+    let next = match fields.get("properties") {
+      Some(Object(props)) => props.get(key)
+      _ if is_all_digits(key) => fields.get("items")
+      _ => None
+    }
+    guard next is Some(child) else { return false }
+    node = child
+  }
+  public_schema_node(node) is Some(_)
+}
+
+///|
+fn public_schema_node(node : @json.Json) -> Map[String, @json.Json]? {
+  guard unwrap_nullable(node, stop_at_write_only=true) is Object(fields) &&
+    !(fields.get("writeOnly") is Some(True)) &&
+    fields.get("anyOf") is None else {
+    return None
+  }
+  Some(fields)
 }

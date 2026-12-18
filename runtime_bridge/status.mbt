@@ -223,3 +223,42 @@ pub fn RuntimeBridge::draft_metadata(
     conflict_read_failed: conflict is Some(_) && form.conflict_read_failed,
   })
 }
+
+///|
+/// Declared public field pointers in the current form's observed conflict.
+/// Only the field names cross the bridge.
+pub fn RuntimeBridge::conflict_snapshot_pointers(
+  self : RuntimeBridge,
+  form_h : Int32,
+) -> Array[String]? {
+  guard self.forms.get(form_h) is Some(form) &&
+    self.driver.draft(form.id) is Some(draft) &&
+    draft.pending_conflict() is Some(conflict) &&
+    conflict.server_snapshot.revision is Some(revision) &&
+    revision != "" else {
+    return None
+  }
+  let contract = draft.contract()
+  guard contract.has_conflict_output_schema() else { return None }
+  // begin_readback uses only the first advertised reconciliation route.
+  let read = match contract.reconcile_ops() {
+    [op, ..] => {
+      guard self.contracts.get(op) is Some(read) &&
+        read.has_conflict_output_schema() else {
+        return None
+      }
+      read
+    }
+    [] => contract
+  }
+  Some(
+    conflict.server_snapshot
+    .pointers()
+    .filter(pointer => {
+      contract.declares_readable_pointer(pointer) &&
+      contract.declares_readable_pointer(pointer, output=true) &&
+      !read.is_write_only(pointer) &&
+      read.declares_readable_pointer(pointer, output=true)
+    }),
+  )
+}
