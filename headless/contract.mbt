@@ -374,19 +374,17 @@ fn collect_write_only_pointers(
   pointer : String,
   out : Set[String],
 ) -> Unit {
-  // `nullable(x).secret()` leaves the marker on the `anyOf` wrapper, while
-  // `nullable(x.secret())` leaves it on the inner branch that
-  // `unwrap_nullable_schema` returns. Check the raw node first, then the
-  // unwrapped one, or a nullable secret leaks.
-  if node is Object(raw) && raw.get("writeOnly") is Some(True) {
-    out.insert(pointer)
-    return
-  }
-  let unwrapped = @schema.unwrap_nullable_schema(node)
-  guard unwrapped is Object(fields) else { return }
+  guard node is Object(fields) else { return }
   if fields.get("writeOnly") is Some(True) {
     out.insert(pointer)
     return
+  }
+  if fields.get("anyOf") is Some(_) {
+    let child = @schema.unwrap_nullable_schema(node)
+    if !physical_equal(child, node) {
+      collect_write_only_pointers(child, pointer, out)
+      return
+    }
   }
   if fields.get("properties") is Some(Object(props)) {
     for key, child in props {
