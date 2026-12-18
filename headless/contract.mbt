@@ -331,9 +331,11 @@ pub fn OpContract::public_receipt_output(
 /// every node the output schema or the read input declares `writeOnly` is
 /// withheld, dynamic map values included. Privacy is read from those
 /// declarations alone, never from a value: a reply that holds the redaction
-/// placeholder in a public field is still public text. A node no schema can
-/// classify -- undeclared, or under a union other than `nullable` -- is
-/// withheld. A withheld field outside array rows comes back as `Absent`,
+/// placeholder in a public field is still public text. The walk only adds to
+/// `OpContract::is_write_only`, never overrides it. A node no schema can
+/// classify -- undeclared, under a union other than `nullable`, or an object
+/// where the input declares an array or the other way round -- is withheld.
+/// A withheld field outside array rows comes back as `Absent`,
 /// clearing the field instead of leaving a local value under the server's
 /// revision; a private array item withholds its whole array. `None` when the
 /// reply does not decode or its root is private.
@@ -380,7 +382,8 @@ fn OpContract::public_view(
   let in_node = match input {
     Some(node) =>
       match unwrap_nullable(node, stop_at_write_only=true) {
-        Object(fields) if fields.get("writeOnly") is Some(True) => {
+        Object(fields) if fields.get("writeOnly") is Some(True) ||
+          fields.get("anyOf") is Some(_) => {
           withheld.push(pointer)
           return None
         }
@@ -389,7 +392,23 @@ fn OpContract::public_view(
       }
     None => None
   }
+  // The walk adds to the form's pointer rule, never replaces it: that rule
+  // also reads a row index as an array item whatever the output's shape.
+  if pointer != "" && self.is_write_only(pointer) {
+    withheld.push(pointer)
+    return None
+  }
   guard output is Some(out) && public_schema_node(out) is Some(out_node) else {
+    withheld.push(pointer)
+    return None
+  }
+  // A container the input declares as the other kind of container cannot be
+  // matched to the input's declarations node by node.
+  if in_node is Some(node) &&
+    (
+      (value is Object(_) && declares_array(node)) ||
+      (value is Array(_) && declares_object(node))
+    ) {
     withheld.push(pointer)
     return None
   }
@@ -449,6 +468,18 @@ fn member_schema(node : Map[String, @json.Json], key : String) -> @json.Json? {
     Some(Object(_) as child) => Some(child)
     _ => None
   }
+}
+
+///|
+fn declares_object(node : Map[String, @json.Json]) -> Bool {
+  node.get("type") is Some(String("object")) ||
+  node.get("properties") is Some(_) ||
+  node.get("additionalProperties") is Some(_)
+}
+
+///|
+fn declares_array(node : Map[String, @json.Json]) -> Bool {
+  node.get("type") is Some(String("array")) || node.get("items") is Some(_)
 }
 
 ///|

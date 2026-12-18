@@ -541,3 +541,105 @@ test "a secret row column stays private through any nullable wrapping" {
     @schema.array(@schema.nullable(@schema.nullable(row))),
   )
 }
+
+///|
+/// Hands a keyed `tags` object to the projection as rows, the way a host that
+/// keys rows by index would.
+fn tags_as_rows(value : Json) -> Map[String, @headless.FieldDraft] {
+  if value is Object(root) && root.get("tags") is Some(Object(tags)) {
+    return priv_fields_of({ "tags": Json::array(tags.values().collect()) })
+  }
+  priv_fields_of(value)
+}
+
+///|
+/// A read whose input declares `tags` with `input_tags` and whose output
+/// declares it with `output_tags`, replying `data`. No row `code` may surface.
+fn[I, O] assert_row_code_withheld(
+  input_tags : @schema.Schema[I],
+  output_tags : @schema.Schema[O],
+  data : Json,
+) -> Unit raise {
+  let input : @schema.Schema[String] = @schema.object(b => {
+    let id = b.req("id", @schema.string(), x => x)
+    b.opt("tags", input_tags, _ => None) |> ignore
+    r => r.get(id)
+  })
+  let output : @schema.Schema[(String, String, O)] = @schema.object(b => {
+    let id = b.req("id", @schema.string(), x => x.0)
+    let revision = b.req("revision", @schema.string(), x => x.1)
+    let tags = b.req("tags", output_tags, x => x.2)
+    r => (r.get(id), r.get(revision), r.get(tags))
+  })
+  let read : @spec.OpSpec[_, _, Error] = @spec.OpSpec::new(
+    name="item_get",
+    summary="read",
+    effect=ReadOnly,
+    input~,
+    output~,
+    http=@spec.HttpBind::new(Post, "/items/{id}/view"),
+  )
+  let write = priv_edit_spec()
+  let bridge = receipt_fixture_bridge()
+  assert_eq(
+    bridge.register_op(
+      @headless.OpContract::of_spec(
+        write,
+        contract_rev="v1",
+        revision_pointer="/expected_revision",
+      ),
+      @transport.OpRoute::of_spec(write, revision_of=issue_revision).unwrap(),
+    ),
+    0,
+  )
+  assert_eq(
+    bridge.register_op(
+      @headless.OpContract::of_spec(read, contract_rev="v1"),
+      @transport.OpRoute::of_spec(
+        read,
+        revision_of=issue_revision,
+        fields_of=tags_as_rows,
+      ).unwrap(),
+    ),
+    0,
+  )
+  let wire = @transport.FakeTransport::new()
+  let form = open_conflicting_item(bridge, wire)
+  assert_eq(bridge.refresh_conflict(form, 2UL), 0)
+  wire.otherwise(
+    @transport.FakeReply::ok({ "id": "IT-1", "revision": "r2", "tags": data }),
+  )
+  bridge.pump(wire, 2UL)
+  let leaked = fn(field : @headless.FieldDraft?) {
+    field is Some(Rows(rows)) &&
+    rows.iter().any(row => row.field("code") is Some(RawText("PRIVATE-TEST")))
+  }
+  let pending = bridge.draft_at(form).unwrap().pending_conflict().unwrap()
+  assert_false(leaked(pending.server_snapshot.field("/tags")))
+  assert_eq(bridge.resolve_conflict(form, 1, 3UL), 0)
+  assert_false(leaked(bridge.draft_at(form).unwrap().field("/tags")))
+  assert_false(
+    bridge
+    .persistable_snapshot(form)
+    .unwrap()
+    .stringify()
+    .contains("PRIVATE-TEST"),
+  )
+  assert_eq(bridge.close_form(form), 0)
+}
+
+///|
+test "a private row column holds whether rows arrive as an array or a keyed map" {
+  let rows : Json = [{ "name": "public", "code": "PRIVATE-TEST" }]
+  let keyed : Json = { "0": { "name": "public", "code": "PRIVATE-TEST" } }
+  let private_array = @schema.array(priv_tag_schema(true))
+  let public_array = @schema.array(priv_tag_schema(false))
+  let private_map = @schema.map(priv_tag_schema(true))
+  let public_map = @schema.map(priv_tag_schema(false))
+  assert_row_code_withheld(private_array, public_array, rows)
+  assert_row_code_withheld(private_array, public_map, keyed)
+  assert_row_code_withheld(private_map, public_map, keyed)
+  assert_row_code_withheld(private_map, public_array, rows)
+  assert_row_code_withheld(public_array, private_array, rows)
+  assert_row_code_withheld(public_map, private_map, keyed)
+}
