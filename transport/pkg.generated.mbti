@@ -122,6 +122,8 @@ pub struct OpRoute {
 pub fn OpRoute::decode_output(Self, @json.Json) -> Result[@json.Json, Array[@schema.FieldError]]
 pub fn OpRoute::fields_of(Self, @json.Json) -> Map[String, @headless.FieldDraft]
 pub fn OpRoute::invalidates(Self) -> Array[@headless.ResourceKey]
+pub fn OpRoute::observed_fields(Self, @json.Json) -> Map[String, @headless.FieldDraft]?
+pub fn OpRoute::observed_through(Self, @headless.OpContract) -> Self
 pub fn OpRoute::of_bind(op_name~ : String, effect~ : @spec.Effect, bind~ : @spec.HttpBind, base_path? : String, query_policy? : @z23cc/webbit/http.QueryOmissionPolicy, revision_of? : (@json.Json) -> String?, snapshot_of? : (@json.Json) -> @headless.ServerSnapshot?, fields_of? : (@json.Json) -> Map[String, @headless.FieldDraft], invalidates? : Array[@headless.ResourceKey]) -> Self
 pub fn[I, O, E] OpRoute::of_spec(@spec.OpSpec[I, O, E], base_path? : String, revision_of? : (@json.Json) -> String?, snapshot_of? : (@json.Json) -> @headless.ServerSnapshot?, fields_of? : (@json.Json) -> Map[String, @headless.FieldDraft], invalidates? : Array[@headless.ResourceKey]) -> Self?
 pub fn OpRoute::project(Self, @json.Json) -> Result[OpHttpRequest, @spec.Fault]

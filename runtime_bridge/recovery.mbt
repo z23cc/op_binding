@@ -261,8 +261,11 @@ fn RuntimeBridge::readback_observation(
       ) {
       return Failed("revision_missing")
     }
+    guard route.observed_fields(entry.value()) is Some(observed) else {
+      return Failed("read_failed")
+    }
     let values : Map[String, @headless.FieldDraft] = Map([])
-    for pointer, value in route.fields_of(entry.value()) {
+    for pointer, value in observed {
       if contract.schema_at(pointer) is Some(_) {
         values[pointer] = value
       }

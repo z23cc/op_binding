@@ -541,7 +541,8 @@ fn BindingDriver::land_read(
       let payload = parsed.payload().unwrap_or(Json::null())
       // The route's own output contract has the last word on whether this
       // payload belongs in the cache at all.
-      guard route.decode_output(payload) is Ok(_) else {
+      guard route.decode_output(payload) is Ok(_) &&
+        route.observed_fields(payload) is Some(observed) else {
         return [
           ReadFailed(op_name~, reason="the reply did not match the contract"),
         ]
@@ -556,7 +557,6 @@ fn BindingDriver::land_read(
       let events = raised(effects)
       events.push(Queried(ticket=query, admission~))
       guard admission is Accepted else { return events }
-      let observed = route.fields_of(payload)
       for form in forms {
         guard self.session.draft(form) is Some(draft) else {
           events.push(

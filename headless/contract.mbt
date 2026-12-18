@@ -22,7 +22,9 @@ pub struct OpContract {
   priv input_schema : @json.Json
   priv required_pointers : Set[String]
   priv write_only_pointers : Set[String]
-  priv redact_receipt_output : (@json.Json) -> @json.Json?
+  /// The canonical and the redacted encoding of one decoded output, or `None`
+  /// when the payload does not decode.
+  priv output_views : (@json.Json) -> (@json.Json, @json.Json)?
   priv normalize_and_redact : (@json.Json) -> Result[
     (@json.Json, @json.Json),
     Array[@schema.FieldError],
@@ -54,9 +56,10 @@ pub fn[I, O, E] OpContract::of_spec(
     input_schema,
     required_pointers,
     write_only_pointers,
-    redact_receipt_output: raw => {
+    output_views: raw => {
       match spec.output.decode(raw) {
-        Ok(value) => Some(spec.output.redact(value))
+        Ok(value) =>
+          Some((spec.output.encode(value), spec.output.redact(value)))
         Err(_) => None
       }
     },
@@ -268,9 +271,93 @@ pub fn OpContract::public_receipt_output(
   output : @json.Json,
 ) -> @json.Json? {
   guard !self.is_write_only("") else { return None }
-  (self.redact_receipt_output)(output).map(redacted => {
-    self.omit_echoed_write_only(redacted, "")
+  (self.output_views)(output).map(views => {
+    self.omit_echoed_write_only(views.1, "")
   })
+}
+
+///|
+/// Projects a read reply onto draft fields under this read operation's
+/// contract. `project` sees only the canonical re-encoding of the decoded
+/// reply, so keys the output does not declare never reach it. Before that,
+/// every node the output schema redacts and every echo of a `writeOnly` input
+/// path is withheld. A withheld field outside array rows comes back as
+/// `Absent`, clearing the field instead of leaving a local value under the
+/// server's revision; a secret array item withholds its whole array. `None`
+/// when the reply does not decode or its root is private.
+pub fn OpContract::observed_fields(
+  self : OpContract,
+  output : @json.Json,
+  project : (@json.Json) -> Map[String, FieldDraft],
+) -> Map[String, FieldDraft]? {
+  guard !self.is_write_only("") &&
+    (self.output_views)(output) is Some((canonical, redacted)) else {
+    return None
+  }
+  let withheld : Array[String] = []
+  guard self.public_view(canonical, redacted, "", withheld) is Some(visible) else {
+    return None
+  }
+  let fields = project(visible)
+  for pointer in withheld {
+    if !pointer[1:].split("/").any(token => token == "-") {
+      fields[pointer] = Absent
+    }
+  }
+  Some(fields)
+}
+
+///|
+/// `canonical` with every private node removed, or `None` when `pointer`
+/// itself is private. Removed pointers are appended to `withheld`.
+fn OpContract::public_view(
+  self : OpContract,
+  canonical : @json.Json,
+  redacted : @json.Json,
+  pointer : String,
+  withheld : Array[String],
+) -> @json.Json? {
+  if pointer != "" && self.is_write_only(pointer) {
+    withheld.push(pointer)
+    return None
+  }
+  match (canonical, redacted) {
+    (Object(fields), Object(masked)) => {
+      let out : Map[String, @json.Json] = Map([])
+      for key, child in fields {
+        let path = pointer + "/" + @schema.escape_pointer_token(key)
+        match masked.get(key) {
+          Some(mask) =>
+            if self.public_view(child, mask, path, withheld) is Some(value) {
+              out[key] = value
+            }
+          None => withheld.push(path)
+        }
+      }
+      Some(Json::object(out))
+    }
+    (Array(items), Array(masked)) if items.length() == masked.length() => {
+      let out : Array[@json.Json] = []
+      for index, item in items {
+        match self.public_view(item, masked[index], pointer + "/-", withheld) {
+          Some(value) => out.push(value)
+          // The rows themselves, their ids and their count are private.
+          None => {
+            withheld.push(pointer)
+            return None
+          }
+        }
+      }
+      Some(Json::array(out))
+    }
+    _ =>
+      if canonical == redacted {
+        Some(canonical)
+      } else {
+        withheld.push(pointer)
+        None
+      }
+  }
 }
 
 ///|

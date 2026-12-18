@@ -22,6 +22,8 @@ pub struct OpRoute {
   priv revision_of : (@json.Json) -> String?
   priv snapshot_of : (@json.Json) -> @headless.ServerSnapshot?
   priv fields_of : (@json.Json) -> Map[String, @headless.FieldDraft]
+  /// The read contract every projected reply passes through first.
+  priv observer : @headless.OpContract?
   priv invalidates : Array[@headless.ResourceKey]
 }
 
@@ -32,6 +34,12 @@ pub struct OpRoute {
 /// The canonical JSON a submit froze is decoded back through the same schema
 /// before projection, so the request is built from a typed input -- the query
 /// omission proof included -- rather than from a loose field map.
+///
+/// Replies reach `fields_of` only through this spec's own contract; see
+/// `OpRoute::observed_fields`. `snapshot_of` is not filtered that way: it maps
+/// a fault body, which no read contract decodes, so the host must not put a
+/// field the read-back contract declares secret or `writeOnly` into it. Only
+/// the form's own `writeOnly` input pointers are dropped from that snapshot.
 pub fn[I, O, E] OpRoute::of_spec(
   spec : @spec.OpSpec[I, O, E],
   base_path~ : String = "",
@@ -68,6 +76,7 @@ pub fn[I, O, E] OpRoute::of_spec(
     revision_of: revision_of.unwrap_or(_ => None),
     snapshot_of: snapshot_of.unwrap_or(_ => None),
     fields_of: fields_of.unwrap_or(value => project_draft_fields(value)),
+    observer: Some(@headless.OpContract::of_spec(spec, contract_rev="")),
     invalidates: copy_keys(invalidates),
   })
 }
@@ -78,6 +87,10 @@ pub fn[I, O, E] OpRoute::of_spec(
 ///
 /// The default omission policy rejects explicit `null` and `[]`: without a
 /// schema there is no proof that omitting them is what the server expects.
+///
+/// Without a contract its replies are projected as they arrive; attach one with
+/// `OpRoute::observed_through`. `snapshot_of` carries the same host duty as in
+/// `OpRoute::of_spec`.
 pub fn OpRoute::of_bind(
   op_name~ : String,
   effect~ : @spec.Effect,
@@ -121,8 +134,19 @@ pub fn OpRoute::of_bind(
     revision_of: revision_of.unwrap_or(_ => None),
     snapshot_of: snapshot_of.unwrap_or(_ => None),
     fields_of: fields_of.unwrap_or(value => project_draft_fields(value)),
+    observer: None,
     invalidates: copy_keys(invalidates),
   }
+}
+
+///|
+/// This route with its replies projected under `contract`, replacing any
+/// contract it already had.
+pub fn OpRoute::observed_through(
+  self : OpRoute,
+  contract : @headless.OpContract,
+) -> OpRoute {
+  { ..self, observer: Some(contract), }
 }
 
 ///|
@@ -158,12 +182,28 @@ pub fn OpRoute::decode_output(
 }
 
 ///|
-/// This payload as draft fields, for a refresh.
+/// This reply as draft fields. With a contract, only its public canonical form
+/// is projected and private fields come back `Absent`
+/// (`OpContract::observed_fields`); `None` means the reply cannot be observed
+/// and must not reach a draft.
+pub fn OpRoute::observed_fields(
+  self : OpRoute,
+  value : @json.Json,
+) -> Map[String, @headless.FieldDraft]? {
+  match self.observer {
+    Some(contract) => contract.observed_fields(value, self.fields_of)
+    None => Some((self.fields_of)(value))
+  }
+}
+
+///|
+/// This reply as draft fields, empty when it cannot be observed. See
+/// `OpRoute::observed_fields`.
 pub fn OpRoute::fields_of(
   self : OpRoute,
   value : @json.Json,
 ) -> Map[String, @headless.FieldDraft] {
-  (self.fields_of)(value)
+  self.observed_fields(value).unwrap_or(Map([]))
 }
 
 ///|

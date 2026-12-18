@@ -81,7 +81,9 @@ pub fn RuntimeBridge::register_op(
     return ERR_CONTRACT_MISMATCH
   }
   self.contracts[contract.op_name] = contract
-  self.driver.register(route)
+  // Replies are projected under the contract the host registered, whichever
+  // way the route was built.
+  self.driver.register(route.observed_through(contract))
   OK
 }
 
@@ -93,6 +95,10 @@ fn RuntimeBridge::allocate_handle(self : RuntimeBridge) -> Int32 {
 }
 
 ///|
+/// Opens a form seeded from `seed_json`. A seed holding a `writeOnly` input
+/// pointer is refused, and that is the only privacy check it gets: the host
+/// assembles the seed, so it must not include a field the read-back contract
+/// declares secret or `writeOnly`.
 pub fn RuntimeBridge::open_form(
   self : RuntimeBridge,
   op_name : String,

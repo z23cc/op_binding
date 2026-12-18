@@ -239,6 +239,7 @@ pub fn OpContract::is_conflict_code(Self, String) -> Bool
 pub fn OpContract::is_required(Self, String) -> Bool
 pub fn OpContract::is_write_only(Self, String) -> Bool
 pub fn OpContract::normalize(Self, @json.Json) -> Result[@json.Json, Array[@schema.FieldError]]
+pub fn OpContract::observed_fields(Self, @json.Json, (@json.Json) -> Map[String, FieldDraft]) -> Map[String, FieldDraft]?
 pub fn[I, O, E] OpContract::of_spec(@spec.OpSpec[I, O, E], contract_rev~ : String, revision_pointer? : String, conflict_codes? : Array[String]) -> Self
 pub fn OpContract::public_receipt_output(Self, @json.Json) -> @json.Json?
 pub fn OpContract::reconcile_ops(Self) -> Array[String]
