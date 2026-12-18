@@ -18,22 +18,23 @@ pub const SETTLED_RETENTION_LIMIT : Int32 = 64
 ///|
 /// Intents an open form still refers to: its latest submit, and the one its
 /// unresolved conflict was raised against.
-fn BindingSession::pinned_intents(self : BindingSession) -> Set[UInt64] {
-  let latest : Map[UInt64, UInt64] = Map([])
-  for id, intent in self.intents.intents {
-    let form = intent.form_instance_id
-    if self.drafts.contains(form) &&
-      !(latest.get(form) is Some(current) && current > id) {
-      latest[form] = id
+fn BindingSession::pinned_intents(self : BindingSession) -> Array[UInt64] {
+  // Few forms are open at once; arrays keep this off new generic map types,
+  // which the Web build pays for in size.
+  let pinned : Array[UInt64] = []
+  for form, draft in self.drafts {
+    let mut latest : UInt64? = None
+    for id, intent in self.intents.intents {
+      if intent.form_instance_id == form &&
+        !(latest is Some(current) && current > id) {
+        latest = Some(id)
+      }
     }
-  }
-  let pinned : Set[UInt64] = Set([])
-  for _, id in latest {
-    pinned.insert(id)
-  }
-  for _, draft in self.drafts {
+    if latest is Some(id) {
+      pinned.push(id)
+    }
     if draft.pending_conflict() is Some({ intent_id: Some(id), .. }) {
-      pinned.insert(id)
+      pinned.push(id)
     }
   }
   pinned
@@ -56,7 +57,7 @@ fn BindingSession::enforce_retention(self : BindingSession) -> BindingSession {
 
 ///|
 /// How many of `ids` exceed the limit once `pinned` ones are set aside.
-fn retention_excess(ids : Array[UInt64], pinned : Set[UInt64]) -> Int32 {
+fn retention_excess(ids : Array[UInt64], pinned : Array[UInt64]) -> Int32 {
   let mut unpinned = 0
   for id in ids {
     if !pinned.contains(id) {
@@ -69,7 +70,7 @@ fn retention_excess(ids : Array[UInt64], pinned : Set[UInt64]) -> Int32 {
 ///|
 fn IntentLedger::retain_settled(
   self : IntentLedger,
-  pinned : Set[UInt64],
+  pinned : Array[UInt64],
 ) -> IntentLedger {
   let mut excess = retention_excess(self.settled_order, pinned)
   guard excess > 0 else { return self }
@@ -89,7 +90,7 @@ fn IntentLedger::retain_settled(
 ///|
 fn ReceiptLedger::retain_settled(
   self : ReceiptLedger,
-  pinned : Set[UInt64],
+  pinned : Array[UInt64],
 ) -> ReceiptLedger {
   let mut excess = retention_excess(
     self.records.map(record => record.intent_id),
