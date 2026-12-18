@@ -342,6 +342,43 @@ test "reload clears a title the read output declares secret" {
   assert_eq(bridge.read_field(form, "/meta/note"), Some(priv_note))
   assert_eq(draft.base_revision, Some("r2"))
   assert_false(draft.dirty)
+  // The cleared field is required, so the user has to enter it again.
+  assert_eq(bridge.submit_form(form, 4UL), -2)
+  assert_eq(bridge.form_status(form).unwrap().field_errors, [
+    ("/title", "invalid_field"),
+  ])
+}
+
+///|
+test "mark after a reconcile read clears a secret title" {
+  let bridge = priv_bridge({ ..public_read_shape(), title: true, })
+  let wire = @transport.FakeTransport::new()
+  let form = bridge.open_form(
+    "item_edit",
+    "r1",
+    (
+      #|{"id":"IT-1","title":"Original","meta":{"note":"local note"}}
+    ),
+  )
+  assert_eq(bridge.apply_text_edit(form, "/title", "Submitted"), 0)
+  assert_eq(bridge.submit_form(form, 0UL), 0)
+  let frozen = bridge.forms[form].active.unwrap().handle
+  wire.otherwise(@transport.FakeReply::timeout())
+  bridge.pump(wire, 0UL)
+  assert_eq(bridge.resolve_frozen(frozen, 2, 1UL), 0)
+  wire.otherwise(priv_reply())
+  bridge.pump(wire, 1UL)
+  assert_eq(
+    issue_status(bridge, form).get("reconcile_revision"),
+    Some(Json::string("r2")),
+  )
+  assert_private_hidden(bridge, form, [priv_title])
+  assert_eq(bridge.resolve_frozen(frozen, 3, 2UL), 0)
+  let draft = bridge.draft_at(form).unwrap()
+  assert_eq(draft.base_revision, Some("r2"))
+  assert_true(draft.field("/title") == Some(Absent))
+  assert_eq(bridge.read_field(form, "/meta/note"), Some(priv_note))
+  assert_private_hidden(bridge, form, [priv_title])
 }
 
 ///|
