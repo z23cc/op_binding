@@ -535,7 +535,10 @@ fn BindingSession::commit(
     ..self,
     receipts,
     resources,
-    intents: self.intents.apply_event(intent.intent_id, Committed),
+    intents: self.intents.apply_event(
+      intent.intent_id,
+      Committed(received_at_seq=record.received_at_seq),
+    ),
   }
   let session = match session.drafts.get(intent.form_instance_id) {
     None => session
@@ -690,15 +693,23 @@ pub fn BindingSession::halt_on_receipt_decode_failure(
   raw_payload~ : @json.Json,
   errors~ : Array[@schema.FieldError],
 ) -> (BindingSession, Array[Effect]) {
-  // A receipt belongs to the identity whose intent produced it. One that
-  // arrives naming another identity's intent may not latch a halt here: it
-  // would lock this user out over a payload that is not theirs.
-  if self.intents.get(intent_id) is Some(stale) && stale.scope != self.identity {
-    return (self, [Notice(StaleResponseDiscarded(op_name=stale.op_name))])
-  }
-  let op_name = match self.intents.get(intent_id) {
-    Some(intent) => intent.op_name
-    None => ""
+  // A receipt belongs to the identity whose intent produced it. One that names
+  // another identity's intent -- or one whose owner can no longer be proved
+  // because retention dropped both the intent and its receipt -- may not latch
+  // a halt here: it would lock this user out over a payload that may not be
+  // theirs.
+  let op_name = match self.issued_owner(intent_id) {
+    Some((scope, op_name)) if scope == self.identity => op_name
+    Some((_, op_name)) =>
+      return (self, [Notice(StaleResponseDiscarded(op_name~))])
+    None =>
+      // Nothing is latched or frozen. A halt this identity already holds is
+      // still the one reconciliation points at, so the notice keeps naming it.
+      return match self.receipts.halted_for(self.identity) {
+        Some(halt) =>
+          (self, [Notice(ReceiptDecodeHalted(intent_id=halt.intent_id))])
+        None => (self, [Notice(StaleResponseDiscarded(op_name=""))])
+      }
   }
   let receipts = self.receipts.halt_on_decode_failure(
     intent_id~,
@@ -726,6 +737,24 @@ pub fn BindingSession::halt_on_receipt_decode_failure(
     None => intent_id
   }
   (session, [Notice(ReceiptDecodeHalted(intent_id=halted_id))])
+}
+
+///|
+/// The identity and operation an issued intent belongs to, read from the intent
+/// or, once retention has evicted it, from its receipt. `None` when neither is
+/// left: ownership is then unknown and callers must refuse, not assume it is
+/// the current identity's.
+fn BindingSession::issued_owner(
+  self : BindingSession,
+  intent_id : UInt64,
+) -> (IntentScope, String)? {
+  match self.intents.get(intent_id) {
+    Some(intent) => Some((intent.scope, intent.op_name))
+    None =>
+      self.receipts.by_intent
+      .get(intent_id)
+      .map(record => (record.scope, record.op_name))
+  }
 }
 
 ///|

@@ -149,6 +149,7 @@ pub fn FrozenIntent::diagnostic(Self) -> @json.Json
 pub fn FrozenIntent::is_conflict_code(Self, String) -> Bool
 pub fn FrozenIntent::is_pending(Self) -> Bool
 pub fn FrozenIntent::is_read(Self) -> Bool
+pub fn FrozenIntent::received_at_seq(Self) -> UInt64?
 pub fn FrozenIntent::reconcile_ops(Self) -> Array[String]
 pub fn FrozenIntent::replay_key(Self) -> ReplayKey?
 

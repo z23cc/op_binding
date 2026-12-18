@@ -61,7 +61,12 @@ pub fn RuntimeBridge::submit_result(
     return None
   }
   let outcome = match intent.status {
-    Succeeded => self.committed_outcome(session, intent_id)
+    Succeeded => {
+      guard self.committed_outcome(session, intent) is Some(outcome) else {
+        return None
+      }
+      outcome
+    }
     ConflictRefused | Abandoned | Refused(_) => {
       guard form.last_refusal is Some(refusal) else { return None }
       Refused(
@@ -76,18 +81,24 @@ pub fn RuntimeBridge::submit_result(
 }
 
 ///|
+/// `None` when the intent committed with a receipt that is no longer kept:
+/// only an intent that never had one was reconciled by hand.
 fn RuntimeBridge::committed_outcome(
   self : RuntimeBridge,
   session : @headless.BindingSession,
-  intent_id : UInt64,
-) -> BridgeSubmitOutcome {
-  guard session.receipts.for_intent(intent_id, scope=session.identity)
+  intent : @headless.FrozenIntent,
+) -> BridgeSubmitOutcome? {
+  guard session.receipts.for_intent(intent.intent_id, scope=session.identity)
     is Some(receipt) else {
-    return Reconciled
+    return if intent.received_at_seq() is None {
+      Some(Reconciled)
+    } else {
+      None
+    }
   }
   match self.project_receipt(receipt) {
-    Some(output) => Committed(output)
-    None => ReceiptUnavailable
+    Some(output) => Some(Committed(output))
+    None => Some(ReceiptUnavailable)
   }
 }
 

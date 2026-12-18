@@ -94,6 +94,8 @@ pub struct FrozenIntent {
   priv redacted_json : @json.Json
   priv transient_input : Bool
   priv replay_key : ReplayKey?
+  /// Set when a receipt settled this intent.
+  priv received_at_seq : UInt64?
 }
 
 ///|
@@ -150,6 +152,15 @@ pub fn FrozenIntent::reconcile_ops(self : FrozenIntent) -> Array[String] {
 /// The conflict codes frozen with this intent.
 pub fn FrozenIntent::conflict_codes(self : FrozenIntent) -> Array[String] {
   copy_array(self.conflict_codes)
+}
+
+///|
+/// The sequence of the receipt this intent committed with. `None` when it
+/// settled without one -- refused, abandoned or reconciled by hand -- or has
+/// not settled yet. Tells a receipt retention dropped apart from one that
+/// never existed.
+pub fn FrozenIntent::received_at_seq(self : FrozenIntent) -> UInt64? {
+  self.received_at_seq
 }
 
 ///|
@@ -267,6 +278,7 @@ fn IntentLedger::freeze(
     redacted_json: deep_copy_json(redacted_json),
     transient_input,
     replay_key,
+    received_at_seq: None,
   }
   let intents = copy_map(self.intents)
   intents[intent.intent_id] = intent
@@ -303,7 +315,7 @@ priv enum IntentEvent {
   /// because all three resend the identical frozen payload under the same key.
   Replay(epoch~ : UInt64)
   /// A receipt decoded. The only event that clears `outcome_uncertain`.
-  Committed
+  Committed(received_at_seq~ : UInt64)
   /// The outcome stopped being knowable.
   OutcomeUncertain(reason~ : ReconcileReason)
   /// Refused on an optimistic-lock conflict.
@@ -334,8 +346,13 @@ fn FrozenIntent::step(
   match (self.status, event) {
     (Prepared | InFlight | PendingReconcile(_) | KeyCollided, Replay(epoch~)) =>
       Some({ ..self, status: InFlight, epoch, attempts: self.attempts + 1, })
-    (Prepared | InFlight, Committed) =>
-      Some({ ..self, status: Succeeded, outcome_uncertain: false, })
+    (Prepared | InFlight, Committed(received_at_seq~)) =>
+      Some({
+        ..self,
+        status: Succeeded,
+        outcome_uncertain: false,
+        received_at_seq: Some(received_at_seq),
+      })
     (Prepared | InFlight, OutcomeUncertain(reason~)) =>
       Some({
         ..self,

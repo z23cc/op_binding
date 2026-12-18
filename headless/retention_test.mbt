@@ -261,3 +261,99 @@ test "a burst of refusals does not evict recent receipts" {
     assert_true(session.intents.get(id) is None)
   }
 }
+
+///|
+/// Settle the first user's committed write, then push it out of the intent
+/// ledger with refusals (its receipt survives) or with commits (both go).
+fn evict_first_commit(
+  evict_receipt : Bool,
+) -> (@headless.BindingSession, UInt64, @json.Json) raise {
+  let raw = Json::object({ "revision": Json::string("FIRST-USER-FIXTURE") })
+  let (session, _, first) = retention_cycle(
+    fresh_session(),
+    Some(Succeeded(output=raw, revision=Some("2"), invalidates=[])),
+  )
+  let mut session = session
+  for _ in 0..<@headless.SETTLED_RETENTION_LIMIT {
+    let signal : @headless.ResponseSignal = if evict_receipt {
+      committed_signal()
+    } else {
+      Faulted(
+        fault=@spec.Fault::not_found(code="gone", message="gone"),
+        server_snapshot=None,
+      )
+    }
+    session = retention_cycle(session, Some(signal)).0
+  }
+  assert_true(session.intents.get(first) is None)
+  assert_eq(
+    session.receipts.for_intent(first, scope=session.identity) is Some(_),
+    !evict_receipt,
+  )
+  (session, first, raw)
+}
+
+///|
+fn halt_errors() -> Array[@schema.FieldError] {
+  [{ pointer: "/revision", code: "bad", message: "bad", }]
+}
+
+///|
+test "an evicted intent's receipt failure never latches onto another user" {
+  for evict_receipt in [false, true] {
+    let (session, first, raw) = evict_first_commit(evict_receipt)
+    let (session, _) = session.switch_identity(other_identity())
+    let (session, effects) = session.halt_on_receipt_decode_failure(
+      intent_id=first,
+      raw_payload=raw,
+      errors=halt_errors(),
+    )
+    assert_true(session.receipts.halted_for(session.identity) is None)
+    assert_false(effects.iter().any(e => e is Notice(ReceiptDecodeHalted(_))))
+    let (session, form) = open_rename(session)
+    assert_true(session.submit(form).1 is Submitted(_))
+  }
+}
+
+///|
+test "a receipt failure is owned by its receipt once the intent is evicted" {
+  let (session, first, raw) = evict_first_commit(false)
+  let (session, effects) = session.halt_on_receipt_decode_failure(
+    intent_id=first,
+    raw_payload=raw,
+    errors=halt_errors(),
+  )
+  assert_eq(effects, [Notice(ReceiptDecodeHalted(intent_id=first))])
+  let halt = session.receipts.halted_for(session.identity).unwrap()
+  assert_eq(halt.intent_id, first)
+  assert_eq(halt.op_name, "issues_rename")
+  // With neither the intent nor its receipt left, ownership is unknown and
+  // nothing is latched, not even for the user who issued it.
+  let (session, first, raw) = evict_first_commit(true)
+  let (session, _) = session.halt_on_receipt_decode_failure(
+    intent_id=first,
+    raw_payload=raw,
+    errors=halt_errors(),
+  )
+  assert_true(session.receipts.halted_for(session.identity) is None)
+}
+
+///|
+test "an intent records whether a receipt settled it" {
+  let (session, _, committed) = retention_cycle(
+    fresh_session(),
+    Some(committed_signal()),
+  )
+  let (session, _, lost) = retention_cycle(session, Some(ResponseLost))
+  let (session, _) = session.resolve(lost, MarkReconciled)
+  let receipt = session.receipts.for_intent(committed, scope=session.identity)
+  assert_eq(
+    session.intents.get(committed).unwrap().received_at_seq(),
+    receipt.map(r => r.received_at_seq),
+  )
+  assert_true(
+    session.intents.get(committed).unwrap().received_at_seq() is Some(_),
+  )
+  assert_eq(session.intents.get(lost).unwrap().status, Succeeded)
+  assert_eq(session.intents.get(lost).unwrap().received_at_seq(), None)
+}
