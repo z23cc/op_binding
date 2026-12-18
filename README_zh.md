@@ -16,7 +16,7 @@
 - **四态严格分离**：
   - `DraftState`：单表单实例的编辑缓冲，初始化时锁定 `OpContract` 与 `base_revision`。只要草稿处于 `dirty`、IME 组字中或冲突待决状态，后台刷新既不会改写用户输入，也不会静默推进 `base_revision`。
   - `IntentLedger`：冻结的提交意图账本。每次逻辑写入在铸造新 `Idempotency-Key` 前先完成本地预检与单次 `Schema::decode` / `Schema::refine`，并冻结规范化参数、冲突码与 `reconcile_ops`。
-  - `ReceiptLedger`：按身份隔离的只追加客户端回执与停机闩锁。历史回执绝不覆写更新的 `ResourceCache`；遇到不可解码的历史回执时，仅阻断当前身份的后续写入，保持只读对账查询可用。
+  - `ReceiptLedger`：按身份隔离、按意图索引的客户端回执与停机闩锁。已结算回执最多保留 `SETTLED_RETENTION_LIMIT` 条，最旧的先淘汰，且不早于其意图；打开中表单和待处理冲突引用的回执保持固定。历史回执绝不覆写更新的 `ResourceCache`；遇到不可解码的历史回执时，仅阻断当前身份的后续写入，保持只读对账查询可用。
   - `ResourceCache`：按 `IntentScope` 分区的资源缓存，借助单调 `query_gen` 高水位与 `epoch` 屏障丢弃迟到或跨会话响应。
 - **失败即封闭的恢复矩阵**：丢响应（`ResponseLost`）、不可解码的 `2xx`（`OutputDecodeFailed`）、`Fault.write_outcome == Unknown`（含 `settle_failed`）以及耗尽 `idempotency.in_flight` 重试预算时，一律冻结在原幂等键上，由用户显式选择 `ReplaySameKey` / `MarkReconciled` / `Abandon`，绝不静默换新键双写。
 - **显式身份与会话代次边界**：`IntentScope`（`service_origin`、`tenant`、`subject`）隔离缓存、回执与停机态；收到 `401`/`403` 或切换身份时自动清空缓存、推进 `epoch` 并收口在途意图，防止旧会话迟到回包污染新会话。

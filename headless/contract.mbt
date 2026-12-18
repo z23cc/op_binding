@@ -21,6 +21,9 @@ pub struct OpContract {
   priv conflict_codes : Array[String]
   priv input_schema : @json.Json
   priv conflict_output_schema : @json.Json?
+  /// The output's JSON Schema; its `writeOnly` marks decide what a read-back
+  /// may show.
+  priv output_schema : @json.Json
   priv required_pointers : Set[String]
   priv write_only_pointers : Set[String]
   /// The canonical and the redacted encoding of one decoded output, or `None`
@@ -56,6 +59,7 @@ pub fn[I, O, E] OpContract::of_spec(
     conflict_codes: copy_array(conflict_codes),
     input_schema,
     conflict_output_schema: None,
+    output_schema: spec.output.json_schema(),
     required_pointers,
     write_only_pointers,
     output_views: raw => {
@@ -88,7 +92,7 @@ pub fn[I, O, E] OpContract::of_spec_with_conflict_snapshot(
     revision_pointer?,
     conflict_codes~,
   )
-  { ..contract, conflict_output_schema: Some(spec.output.json_schema()), }
+  { ..contract, conflict_output_schema: Some(contract.output_schema), }
 }
 
 ///|
@@ -324,22 +328,33 @@ pub fn OpContract::public_receipt_output(
 /// Projects a read reply onto draft fields under this read operation's
 /// contract. `project` sees only the canonical re-encoding of the decoded
 /// reply, so keys the output does not declare never reach it. Before that,
-/// every node the output schema redacts and every echo of a `writeOnly` input
-/// path is withheld. A withheld field outside array rows comes back as
-/// `Absent`, clearing the field instead of leaving a local value under the
-/// server's revision; a secret array item withholds its whole array. `None`
-/// when the reply does not decode or its root is private.
+/// every node the output schema or the read input declares `writeOnly` is
+/// withheld, dynamic map values included. Privacy is read from those
+/// declarations alone, never from a value: a reply that holds the redaction
+/// placeholder in a public field is still public text. A node no schema can
+/// classify -- undeclared, or under a union other than `nullable` -- is
+/// withheld. A withheld field outside array rows comes back as `Absent`,
+/// clearing the field instead of leaving a local value under the server's
+/// revision; a private array item withholds its whole array. `None` when the
+/// reply does not decode or its root is private.
 pub fn OpContract::observed_fields(
   self : OpContract,
   output : @json.Json,
   project : (@json.Json) -> Map[String, FieldDraft],
 ) -> Map[String, FieldDraft]? {
   guard !self.is_write_only("") &&
-    (self.output_views)(output) is Some((canonical, redacted)) else {
+    (self.output_views)(output) is Some((canonical, _)) else {
     return None
   }
   let withheld : Array[String] = []
-  guard self.public_view(canonical, redacted, "", withheld) is Some(visible) else {
+  guard self.public_view(
+      canonical,
+      Some(self.output_schema),
+      Some(self.input_schema),
+      "",
+      withheld,
+    )
+    is Some(visible) else {
     return None
   }
   let fields = project(visible)
@@ -352,39 +367,63 @@ pub fn OpContract::observed_fields(
 }
 
 ///|
-/// `canonical` with every private node removed, or `None` when `pointer`
-/// itself is private. Removed pointers are appended to `withheld`.
+/// `value` with every node removed that the output declares secret or the
+/// read input declares `writeOnly`, or `None` when `pointer` itself is.
 fn OpContract::public_view(
   self : OpContract,
-  canonical : @json.Json,
-  redacted : @json.Json,
+  value : @json.Json,
+  output : @json.Json?,
+  input : @json.Json?,
   pointer : String,
   withheld : Array[String],
 ) -> @json.Json? {
-  if pointer != "" && self.is_write_only(pointer) {
+  let in_node = match input {
+    Some(node) =>
+      match unwrap_nullable(node, stop_at_write_only=true) {
+        Object(fields) if fields.get("writeOnly") is Some(True) => {
+          withheld.push(pointer)
+          return None
+        }
+        Object(fields) => Some(fields)
+        _ => None
+      }
+    None => None
+  }
+  guard output is Some(out) && public_schema_node(out) is Some(out_node) else {
     withheld.push(pointer)
     return None
   }
-  match (canonical, redacted) {
-    (Object(fields), Object(masked)) => {
+  match value {
+    Object(fields) => {
       let out : Map[String, @json.Json] = Map([])
       for key, child in fields {
         let path = pointer + "/" + @schema.escape_pointer_token(key)
-        match masked.get(key) {
-          Some(mask) =>
-            if self.public_view(child, mask, path, withheld) is Some(value) {
-              out[key] = value
-            }
-          None => withheld.push(path)
+        match
+          self.public_view(
+            child,
+            member_schema(out_node, key),
+            in_node.bind(node => member_schema(node, key)),
+            path,
+            withheld,
+          ) {
+          Some(visible) => out[key] = visible
+          None => ()
         }
       }
       Some(Json::object(out))
     }
-    (Array(items), Array(masked)) if items.length() == masked.length() => {
+    Array(items) => {
       let out : Array[@json.Json] = []
-      for index, item in items {
-        match self.public_view(item, masked[index], pointer + "/-", withheld) {
-          Some(value) => out.push(value)
+      for item in items {
+        match
+          self.public_view(
+            item,
+            out_node.get("items"),
+            in_node.bind(node => node.get("items")),
+            pointer + "/-",
+            withheld,
+          ) {
+          Some(visible) => out.push(visible)
           // The rows themselves, their ids and their count are private.
           None => {
             withheld.push(pointer)
@@ -394,13 +433,21 @@ fn OpContract::public_view(
       }
       Some(Json::array(out))
     }
-    _ =>
-      if canonical == redacted {
-        Some(canonical)
-      } else {
-        withheld.push(pointer)
-        None
-      }
+    _ => Some(value)
+  }
+}
+
+///|
+/// The schema of `key` under an object node: a declared property, else the
+/// dynamic map value schema.
+fn member_schema(node : Map[String, @json.Json], key : String) -> @json.Json? {
+  if node.get("properties") is Some(Object(props)) &&
+    props.get(key) is Some(child) {
+    return Some(child)
+  }
+  match node.get("additionalProperties") {
+    Some(Object(_) as child) => Some(child)
+    _ => None
   }
 }
 
